@@ -11,7 +11,7 @@ import { baseName } from '../../services/agent-paths';
 import { bucketOf, type Bucket } from '../../shared/attention';
 import { relativeTime } from '../../shared/format';
 import { CONV_STATE_LABELS } from '../workspace/conversation-state';
-import { convAgentState, stateStyles } from './agent-state';
+import { convAgentState, stateStyles, timesLine } from './agent-state';
 
 /** One card or row: an agent session or a Claude conversation, with where it stands. */
 type Entry = { bucket: Bucket; at: number; key: string; repoId: string } & ({ session: AgentSession; conv?: undefined } | { conv: Conversation; session?: undefined });
@@ -93,32 +93,63 @@ function boardCard(self: AgentsOverviewComponent, s: AgentSession, p: Pipeline) 
 	`;
 }
 
-/** Every task with a pipeline, in the column of its step: Plan, Code, Review, Test, Fix, Ship, Done. */
+/** Where something without a pipeline stands on the board: at work is Code, waiting on the user is Ship (the user's column), finished is Done. */
+const LOOSE_COLUMN: Record<Bucket, number> = { working: 1, needs: 5, done: 6 };
+
+function columnFor(e: Entry): number {
+	return e.session?.pipeline ? columnOf(e.session.pipeline) : LOOSE_COLUMN[e.bucket];
+}
+
+/** An open-ended session, a question, an investigation or a Claude conversation on the board. Claude's words: text bindings only. */
+function looseCard(self: AgentsOverviewComponent, e: Entry) {
+	const s = e.session;
+	const c = e.conv;
+	const sum = s ? summary(s) : null;
+	const kind = c ? 'Conversation' : s!.kind === 'ask' ? 'Question' : s!.kind === 'investigate' ? 'Investigation' : 'Open-ended';
+	const name = s ? nameOf(s) : c!.title;
+	const said = s
+		? (sum!.needs ?? sum!.now ?? (s.kind === 'investigate' ? stateLabel(s) : sum!.did))
+		: c!.state === 'waiting'
+			? (c!.waitingFor ?? 'Needs you')
+			: e.bucket === 'working'
+				? 'Working'
+				: c!.lastSaid || CONV_STATE_LABELS[c!.state];
+	return html`
+		<button class="bcard ${e.bucket}" title=${s ? `${s.task ?? s.title}\n\nOpen this agent` : 'Show this conversation in the Claude pane'} @click=${() => (s ? self.open(s) : self.openConversation(c!))}>
+			<span class="btop"><span class="bkind">${kind}</span>${repoChip(self, e.repoId)}<span class="grow"></span>${s?.cost ? html`<span class="bcost">$${s.cost.toFixed(2)}</span>` : ''}</span>
+			<span class="bname">${name}</span>
+			${said ? html`<span class="bstat ${e.bucket}">${e.bucket === 'working' ? html`<span class="eq" aria-hidden="true"><b></b><b></b><b></b></span>` : ''}<span class="bsaid">${said}</span></span>` : ''}
+		</button>
+	`;
+}
+
+/**
+ * Everything on one board. A task with a pipeline is in the column of its step: Plan, Code, Review, Test, Fix,
+ * Ship, Done. What has no steps (an open-ended session, a question, an investigation, a Claude conversation)
+ * is placed by how it stands (`LOOSE_COLUMN`), so nothing that works or waits is missing from it.
+ */
 function board(self: AgentsOverviewComponent, all: Entry[]) {
-	const tasks = all.filter((e): e is Entry & { session: AgentSession } => !!e.session?.pipeline);
 	const today = startOfToday();
-	const others = all.length - tasks.length;
 	return html`
 		<div class="boardwrap">
 			<div class="board">
 				<div class="loopband"><span class="words"><ml-icon icon="arrows-clockwise" size="xs"></ml-icon>The loop: Code → Review → Test → Fix, until every test passes. After 3 fixes it asks you.</span><span class="bracket"></span></div>
 				${COLUMNS.map((name, i) => {
 					// Done shows today's; older ones are in the list.
-					const cards = tasks.filter((e) => columnOf(e.session.pipeline!) === i && (i < 6 || e.at >= today));
+					const cards = all.filter((e) => columnFor(e) === i && (i < 6 || e.at >= today));
 					return html`
 						<section class="col" aria-label=${name}>
 							<h2 class="colh">${name} <span>${cards.length}</span></h2>
 							${repeat(
 								cards,
 								(e) => e.key,
-								(e) => boardCard(self, e.session, e.session.pipeline!)
+								(e) => (e.session?.pipeline ? boardCard(self, e.session, e.session.pipeline) : looseCard(self, e))
 							)}
 							${cards.length ? '' : html`<span class="empty">Nothing here</span>`}
 						</section>
 					`;
 				})}
 			</div>
-			${others ? html`<p class="others">${others} open-ended ${others === 1 ? 'session or conversation is' : 'sessions and conversations are'} in the list.</p>` : ''}
 		</div>
 	`;
 }
@@ -148,7 +179,7 @@ function sessionCard(self: AgentsOverviewComponent, e: Entry & { session: AgentS
 			<header>
 				${mark(e.bucket)}
 				<button class="name" title=${`${s.title}\n\nOpen this agent`} @click=${() => self.open(s)}>${nameOf(s)}${s.group ? html`<small> · attempt ${s.attempt}</small>` : ''}</button>
-				<span class="when">${relativeTime(s.updated)}</span>
+				<span class="when" title=${timesLine(s).full}>${relativeTime(s.updated)}</span>
 			</header>
 			${s.pipeline ? miniTrack(s.pipeline) : ''}
 			<div class="where">${repoChip(self, s.repoId)}${s.kind === 'task' && s.branch ? html`<span class="branch" title=${s.branch}>${s.branch}</span>` : s.kind === 'ask' ? html`<span class="branch">Question</span>` : ''}${s.cost ? html`<span>$${s.cost.toFixed(2)}</span>` : ''}</div>
@@ -249,7 +280,7 @@ function section(label: string, key: Bucket, list: Entry[], body: unknown) {
 			return html`
 				<div class="page wide ${desk ? 'desk' : ''}">
 					<div class="top">
-						${desk ? html`<span></span>` : html`<div class="titles"><h1>Agents</h1><p>Every repository's tasks, by the step they are at.</p></div>`}
+						${desk ? html`<span></span>` : html`<div class="titles"><h1>Agents</h1><p>Every repository's agents, by the step they are at.</p></div>`}
 						<div class="topacts">${toggle}${!desk && repo ? html`<ml-button variant="outline" size="sm" @ml:click=${() => self.repos.showOverview(false)}><ml-icon slot="icon-start" icon="arrow-left"></ml-icon>Back to ${repo.name}</ml-button>` : ''}</div>
 					</div>
 					${board(self, all)}
@@ -768,10 +799,12 @@ function section(label: string, key: Bucket, list: Entry[], body: unknown) {
 		.bstat.working {
 			color: var(--ms-run-text);
 		}
-		.others {
-			margin-top: 10px;
-			font-size: 12.5px;
-			color: var(--ml-color-text-muted);
+		.bsaid {
+			display: -webkit-box;
+			-webkit-line-clamp: 3;
+			-webkit-box-orient: vertical;
+			overflow: hidden;
+			overflow-wrap: anywhere;
 		}
 	`,
 })

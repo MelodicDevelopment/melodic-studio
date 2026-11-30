@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 // No store is read here: the pills are templates over a session or a conversation handed to them.
 import { render } from '@melodicdev/core/template';
-import { convAgentState, convChip, stateChip } from './agent-state';
+import { convAgentState, convChip, stateChip, timesLine } from './agent-state';
 import type { AgentSession } from '../../services/agents.store';
 import type { Conversation, ConvState } from '../../services/workspace.store';
 
@@ -64,6 +64,34 @@ describe('a session’s pill', () => {
 		expect(pill(stateChip({ ...base, investigation: { ...INVESTIGATION, report } })).says).toBe('Cause found · fix ready');
 		expect(pill(stateChip({ ...base, investigation: { ...INVESTIGATION, report, leftover: ['src/a.ts'] } })).says).toBe('Cause found');
 		expect(pill(stateChip({ ...base, investigation: { ...INVESTIGATION, report: { ...report, found: false } } })).says).toBe('No cause found');
+	});
+});
+
+describe('a session’s times', () => {
+	const NOW = new Date(2026, 10, 30, 15, 0).getTime();
+	const at = (day: number, hour: number, minute: number): number => new Date(2026, 10, day, hour, minute).getTime();
+
+	test('today’s are clock times on one line, and whole dates in the tooltip, a line each', () => {
+		const t = timesLine(session({ started: at(30, 14, 14), ended: at(30, 14, 31) }), NOW);
+		expect(t.line).toMatch(/^Started \D*(2|14)\D14\D* · Finished \D*(2|14)\D31\D*$/);
+		expect(t.full.split('\n')).toHaveLength(2);
+		expect(t.full).toMatch(/^Started .*2026.*\nFinished .*2026/);
+	});
+
+	test('one from another day says the day', () => {
+		const t = timesLine(session({ started: at(20, 9, 5), ended: at(30, 14, 31) }), NOW);
+		expect(t.line.split(' · ')[0]).toMatch(/20/);
+		expect(t.line.split(' · ')[1]).not.toMatch(/30/);
+	});
+
+	test('while it works there is only the start; how it stopped is said in its word', () => {
+		expect(timesLine(session({ status: 'running', started: at(30, 14, 14), ended: null }), NOW).line).toMatch(/^Started [^·]*$/);
+		expect(timesLine(session({ stopped: true, started: at(30, 14, 14), ended: at(30, 14, 20) }), NOW).line).toMatch(/ · Stopped /);
+		expect(timesLine(session({ status: 'failed', started: at(30, 14, 14), ended: at(30, 14, 20) }), NOW).line).toMatch(/ · Failed /);
+	});
+
+	test('a session saved before the times were kept has nothing to say', () => {
+		expect(timesLine(session(), NOW)).toEqual({ line: '', full: '' });
 	});
 });
 

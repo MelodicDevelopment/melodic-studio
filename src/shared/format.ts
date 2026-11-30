@@ -35,6 +35,18 @@ export function longTime(iso: string): string {
 	return Number.isNaN(then) ? '' : new Date(then).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** A moment as a clock time, with the day when it is not today: "2:14 PM", "Nov 20, 2:14 PM". */
+export function clockTime(at: number, now = Date.now()): string {
+	const then = new Date(at);
+	const today = new Date(now);
+	const sameDay = then.getFullYear() === today.getFullYear() && then.getMonth() === today.getMonth() && then.getDate() === today.getDate();
+	if (sameDay) {
+		return then.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+	}
+	const year = then.getFullYear() === today.getFullYear() ? {} : ({ year: 'numeric' } as const);
+	return then.toLocaleString(undefined, { ...year, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 /** The one-letter mark and tone shown beside a changed file. */
 export function statusMark(status: FileStatus): { letter: string; tone: string; label: string } {
 	switch (status) {

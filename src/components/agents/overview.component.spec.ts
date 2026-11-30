@@ -671,12 +671,35 @@ describe('the board', () => {
 		expect(columns(el).Done).not.toContain('Shipped last week');
 	});
 
-	test('says how many open-ended sessions and conversations are only in the list', async () => {
-		seed([session({ id: 'p', task: 'Planning task', pipeline: waitingOn('approve', 'plan', 'Approve the plan.') }), session({ id: 'open', title: 'Open-ended', review: true })], [conversation()]);
+	test('what has no steps is on it too: at work under Code, waiting on you under Ship, finished under Done', async () => {
+		seed(
+			[
+				session({ id: 'p', task: 'Planning task', pipeline: waitingOn('approve', 'plan', 'Approve the plan.') }),
+				session({ id: 'run', title: 'Still going', status: 'running' }),
+				session({ id: 'open', title: 'Work to look at', review: true }),
+				session({ id: 'old', title: 'Finished today' }),
+				session({ id: 'older', title: 'Finished last week', updated: Date.now() - 6 * DAY }),
+			],
+			[conversation()]
+		);
 		const el = await page();
 		await press(button(el, 'Board'));
-		expect(read(el)).toContain('2 open-ended sessions and conversations are in the list.');
-		expect(read(el)).not.toContain('Open-ended ');
+		const cols = columns(el);
+		expect(cols.Code).toContain('Still going');
+		expect(cols.Code).toContain('Open-ended');
+		expect(cols.Ship).toContain('Work to look at');
+		expect(cols.Done).toContain('Finished today');
+		expect(read(el)).not.toContain('Finished last week');
+		expect(read(el)).toContain('Conversation');
+		expect(read(el)).not.toContain('in the list.');
+	});
+
+	test('a card of an open-ended session opens it', async () => {
+		seed([session({ id: 'open', title: 'Work to look at', review: true })]);
+		const el = await page();
+		await press(button(el, 'Board'));
+		await click(all(el, 'section button').find((b) => read(b).includes('Work to look at'))!);
+		expect(agents.selectedId()).toBe('open');
 	});
 
 	test('a card on the board opens its task', async () => {

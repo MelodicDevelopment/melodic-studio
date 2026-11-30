@@ -8,7 +8,7 @@
 use crate::commands::repo;
 use crate::error::{AppError, Result};
 use crate::git::Git;
-use crate::host_cli::{blocking, check_branch, clip, encode, failure, remote, require, run, run_ok, text, tool, unexpected, usable, Target, TempText, CREATE_TIMEOUT, LIST_TIMEOUT, MAX_BODY_CHARS, STATUS_TIMEOUT};
+use crate::host_cli::{az_list, blocking, check_branch, clip, encode, failure, remote, require, run, run_ok, text, tool, unexpected, usable, Target, TempText, CREATE_TIMEOUT, LIST_TIMEOUT, MAX_BODY_CHARS, STATUS_TIMEOUT};
 use crate::AppState;
 use serde::Serialize;
 use serde_json::Value;
@@ -252,7 +252,7 @@ fn az_summary(p: &Value, web: &str) -> Option<PrSummary> {
 }
 
 fn parse_az_prs(json: &str, web: &str) -> Result<Vec<PrSummary>> {
-    let items: Vec<Value> = serde_json::from_str(json).map_err(|_| unexpected("az"))?;
+    let items = az_list(json)?;
     Ok(items.iter().filter_map(|p| az_summary(p, web)).take(MAX_LIST).collect())
 }
 
@@ -731,7 +731,7 @@ fn parse_gh_runs(json: &str) -> Result<Vec<Run>> {
 }
 
 fn parse_az_runs(json: &str) -> Result<Vec<Run>> {
-    let items: Vec<Value> = serde_json::from_str(json).map_err(|_| unexpected("az"))?;
+    let items = az_list(json)?;
     Ok(items
         .iter()
         .filter_map(|r| {

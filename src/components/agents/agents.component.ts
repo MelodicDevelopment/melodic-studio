@@ -15,7 +15,7 @@ import { fileName, relativeTime } from '../../shared/format';
 import { workspace, type Conversation } from '../../services/workspace.store';
 import { BUCKETS, bucketOf, mostPressing, type Bucket } from '../../shared/attention';
 import { CONV_STATE_LABELS } from '../workspace/conversation-state';
-import { convAgentState, stateStyles } from './agent-state';
+import { convAgentState, stateStyles, timesLine } from './agent-state';
 
 type DialogId = Parameters<DialogService['close']>[0];
 
@@ -131,7 +131,7 @@ function sessionRow(self: AgentsComponent, s: AgentSession, nested: boolean) {
 						(s.kind === 'ask'
 							? html`<ml-icon icon="chat-circle-dots" size="xs"></ml-icon><span class="branch">${scopeOf(s) === 'history' ? 'Question about history' : 'Question about the code'}</span>`
 							: html`<ml-icon icon="git-branch" size="xs"></ml-icon><span class="branch">${s.branch ?? 'detached'}</span>`)}
-				<span>${relativeTime(s.updated)}</span>
+				<span title=${timesLine(s).full}>${relativeTime(s.updated)}</span>
 			</div>
 		</div>
 	`;

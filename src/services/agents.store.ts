@@ -76,6 +76,10 @@ export interface AgentSession {
 	items: AgentItem[];
 	cost: number;
 	updated: number;
+	/** When it was started. Missing on a session saved before this was kept. */
+	started?: number;
+	/** When it last stopped working (`stateOf`): finished, stopped, failed, or waiting on the user. Null while it works. */
+	ended?: number | null;
 	/** `task` changes code; `ask` only reads and answers. Sessions saved before there were kinds are tasks. */
 	kind: AgentKind;
 	/** Parallel attempts at the same task share a group id. */
@@ -248,6 +252,24 @@ export function stateOf(s: AgentSession): AgentState {
 	return s.review || s.brief?.needs ? 'review' : 'finished';
 }
 
+/** When a session started and when it stopped working, with the word for how it stopped. Null where nothing was kept. */
+export interface SessionTimes {
+	started: number | null;
+	ended: { at: number; label: 'Finished' | 'Stopped' | 'Failed' | 'Waiting since' } | null;
+}
+
+export function timesOf(s: AgentSession): SessionTimes {
+	const started = s.started || null;
+	const state = stateOf(s);
+	if (state === 'working' || !s.ended) {
+		return { started, ended: null };
+	}
+	// A plan to approve, a fix limit, a stop to carry on from, a run to allow: the work is not over, it waits.
+	const waits = !!s.investigation?.approval || (!!s.pipeline?.waiting && s.pipeline.step !== 'ship');
+	const label = state === 'failed' ? 'Failed' : state === 'stopped' ? 'Stopped' : waits ? 'Waiting since' : 'Finished';
+	return { started, ended: { at: s.ended, label } };
+}
+
 /** Nothing more is needed from the user: no work to review, and its brief's question is no longer open. */
 function settledOf(s: AgentSession): AgentSession {
 	return { ...s, review: false, brief: s.brief?.needs ? { ...s.brief, needs: null, choices: [] } : s.brief };
@@ -357,6 +379,15 @@ function legacy(): unknown[] {
 	} catch {
 		return [];
 	}
+}
+
+/** A changed session with `ended` kept right: set the moment it stops working, cleared while it works. */
+function timed(before: AgentSession, after: AgentSession): AgentSession {
+	const working = stateOf(after) === 'working';
+	if (working) {
+		return after.ended == null ? after : { ...after, ended: null };
+	}
+	return stateOf(before) === 'working' ? { ...after, ended: Date.now() } : after;
 }
 
 /** Saved sessions as the app uses them: fields newer than a session filled in, and nothing left "running". */
@@ -768,7 +799,7 @@ export class AgentsStore {
 		if (!this.sessions().some((s) => s.id === id)) {
 			return;
 		}
-		this.save(this.sessions().map((s) => (s.id === id ? { ...change(s), updated: touch ? Date.now() : s.updated } : s)));
+		this.save(this.sessions().map((s) => (s.id === id ? timed(s, { ...change(s), updated: touch ? Date.now() : s.updated }) : s)));
 	}
 
 	private find(id: string): AgentSession | null {
@@ -978,6 +1009,8 @@ export class AgentsStore {
 			items: [],
 			cost: 0,
 			updated: Date.now(),
+			started: Date.now(),
+			ended: null,
 			kind: 'task',
 			group: null,
 			attempt: 1,

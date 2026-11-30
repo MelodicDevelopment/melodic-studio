@@ -9,7 +9,7 @@ import { isMac } from '../../services/backend.service';
 import { baseName } from '../../services/agent-paths';
 import { bucketOf, type Bucket } from '../../shared/attention';
 import { plural, relativeTime } from '../../shared/format';
-import { convAgentState, convChip, stateChip, stateStyles } from './agent-state';
+import { convAgentState, convChip, stateChip, stateStyles, timesLine } from './agent-state';
 
 /** One thing the list shows: an agent session or a Claude conversation, with where it stands. */
 type Entry = { bucket: Bucket; at: number; key: string } & ({ session: AgentSession; conv?: undefined } | { conv: Conversation; session?: undefined });
@@ -46,7 +46,7 @@ function sessionCard(self: ClaudeControlComponent, s: AgentSession) {
 			<div class="line">
 				${stateChip(s)}
 				<span class="title" title=${s.title}>${nameOf(s)}</span>
-				<span class="when">${relativeTime(s.updated)}</span>
+				<span class="when" title=${timesLine(s).full}>${relativeTime(s.updated)}</span>
 			</div>
 			<div class="line meta">
 				<span class="where"><b>${repoName(self, s.repoId)}</b></span>

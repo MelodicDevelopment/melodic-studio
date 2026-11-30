@@ -14,7 +14,7 @@ import type { AgentMode } from '../../services/backend.service';
 import { samePath } from '../../services/agent-paths';
 import { AGENT_MODELS, AGENT_MODES } from './agents.component';
 import { richText, richTextStyles, type RichOptions } from './rich-text';
-import { stateChip, stateStyles } from './agent-state';
+import { stateChip, stateStyles, timesLine } from './agent-state';
 
 type DialogId = Parameters<DialogService['close']>[0];
 
@@ -360,6 +360,7 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 		const hidden = Math.max(0, s.items.length - SHOWN_ITEMS - self.earlier);
 		const mainBranch = agents.worktrees().find((w) => w.isMain)?.branch;
 		const links = linking(self, s);
+		const times = timesLine(s);
 		return html`
 			<div class="head">
 				<ml-button variant="ghost" size="sm" class="desk" title="Every agent of this repository, as cards" aria-label="Back to all agents" @ml:click=${() => agents.showDesk()}><ml-icon icon="squares-four"></ml-icon></ml-button>
@@ -387,6 +388,7 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 					${s.group ? html`<span>Attempt ${s.attempt}</span>` : ''}
 					${!ask && tree?.changes ? html`<span><ml-icon icon="files" size="sm"></ml-icon>${tree.changes} uncommitted</span>` : ''}
 					${s.cost ? html`<span>$${s.cost.toFixed(2)}</span>` : ''}
+					${times.line ? html`<span class="times" title=${times.full}><ml-icon icon="clock" size="sm"></ml-icon>${times.line}</span>` : ''}
 				</div>
 				${checkPill(self, s)}
 			</div>

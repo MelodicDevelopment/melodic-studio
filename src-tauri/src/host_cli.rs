@@ -582,8 +582,17 @@ pub(crate) fn html_to_text(html: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
+/// A list az printed with `--output=json`. For a list with nothing in it some commands print `[]` and
+/// others print nothing at all (`az boards query` with no matching work item, exit code 0).
+pub(crate) fn az_list(json: &str) -> Result<Vec<Value>> {
+    if json.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    serde_json::from_str(json).map_err(|_| unexpected("az"))
+}
+
 fn parse_az_items(json: &str, org_url: &str, project: &str) -> Result<Vec<Issue>> {
-    let items: Vec<Value> = serde_json::from_str(json).map_err(|_| unexpected("az"))?;
+    let items = az_list(json)?;
     Ok(items
         .iter()
         .filter_map(|i| {
@@ -1624,6 +1633,14 @@ mod tests {
             }
         );
         assert_eq!((issues[1].body.as_str(), issues[1].assignee.as_deref(), issues[1].kind.as_str()), ("", None, "issue"));
+    }
+
+    #[test]
+    fn az_printing_nothing_is_no_work_items() {
+        // What `az boards query` prints when nothing matches: not `[]`, nothing (seen with azure-devops 1.0.2).
+        assert_eq!(parse_az_items("", "https://dev.azure.com/org", "P").unwrap(), vec![]);
+        assert_eq!(parse_az_items("\n", "https://dev.azure.com/org", "P").unwrap(), vec![]);
+        assert!(parse_az_items("Not JSON", "https://dev.azure.com/org", "P").is_err());
     }
 
     #[test]

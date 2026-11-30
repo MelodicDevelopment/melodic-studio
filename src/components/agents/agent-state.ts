@@ -1,5 +1,6 @@
 import { html } from '@melodicdev/core/template';
-import { stateLabel, stateOf, type AgentSession, type AgentState } from '../../services/agents.store';
+import { stateLabel, stateOf, timesOf, type AgentSession, type AgentState } from '../../services/agents.store';
+import { clockTime } from '../../shared/format';
 import type { Conversation } from '../../services/workspace.store';
 import { CONV_STATE_LABELS } from '../workspace/conversation-state';
 
@@ -7,6 +8,24 @@ import { CONV_STATE_LABELS } from '../workspace/conversation-state';
 export function stateChip(s: AgentSession) {
 	const state = stateOf(s);
 	return html`<span class="chip ${state}">${state === 'working' ? html`<span class="eq" aria-hidden="true"><b></b><b></b><b></b></span>` : html`<i></i>`}${stateLabel(s)}</span>`;
+}
+
+/**
+ * When a session started and when it stopped working: one line for the session's header
+ * ("Started 2:14 PM · Finished 2:31 PM") and the same with full dates, a line each, for a tooltip.
+ * Both empty for a session saved before the times were kept.
+ */
+export function timesLine(s: AgentSession, now = Date.now()): { line: string; full: string } {
+	const t = timesOf(s);
+	const parts: { label: string; at: number }[] = [];
+	if (t.started) {
+		parts.push({ label: 'Started', at: t.started });
+	}
+	if (t.ended) {
+		parts.push({ label: t.ended.label, at: t.ended.at });
+	}
+	const whole = (at: number): string => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+	return { line: parts.map((p) => `${p.label} ${clockTime(p.at, now)}`).join(' · '), full: parts.map((p) => `${p.label} ${whole(p.at)}`).join('\n') };
 }
 
 /** A Claude conversation's state in the agents' colours: working, needs you (review), ready (finished), saved or ended (stopped). */

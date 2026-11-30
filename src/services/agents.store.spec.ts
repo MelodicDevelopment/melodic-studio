@@ -1330,6 +1330,78 @@ describe('stopping', () => {
 	});
 });
 
+describe('when it started and when it stopped', () => {
+	const T0 = new Date(2026, 10, 30, 14, 14).getTime();
+	const MINUTE = 60_000;
+
+	beforeEach(async () => {
+		await boot();
+		vi.setSystemTime(T0);
+	});
+
+	test('a task knows when it started, has no end while it works, and gets one the moment its turn ends', async () => {
+		const s = await task();
+		expect(now(s)).toMatchObject({ started: T0, ended: null });
+		expect(m.timesOf(now(s))).toEqual({ started: T0, ended: null });
+		vi.setSystemTime(T0 + 17 * MINUTE);
+		say(s.id, text('Done.'));
+		expect(now(s).ended).toBeNull();
+		await done(s.id);
+		expect(m.timesOf(now(s))).toEqual({ started: T0, ended: { at: T0 + 17 * MINUTE, label: 'Finished' } });
+	});
+
+	test('another turn clears the end and keeps the start; what is not work (seen, marked done) does not move it', async () => {
+		const s = await task();
+		vi.setSystemTime(T0 + 5 * MINUTE);
+		await done(s.id);
+		vi.setSystemTime(T0 + 30 * MINUTE);
+		agents.markDone(s.id);
+		expect(now(s).ended).toBe(T0 + 5 * MINUTE);
+		await agents.send(s.id, 'One more thing');
+		expect(now(s)).toMatchObject({ started: T0, ended: null });
+		vi.setSystemTime(T0 + 40 * MINUTE);
+		await done(s.id);
+		expect(m.timesOf(now(s))).toEqual({ started: T0, ended: { at: T0 + 40 * MINUTE, label: 'Finished' } });
+	});
+
+	test('a stop and a failure are said as what they are', async () => {
+		const stopped = await task();
+		vi.setSystemTime(T0 + MINUTE);
+		await agents.stop(stopped.id);
+		expect(m.timesOf(now(stopped)).ended).toEqual({ at: T0 + MINUTE, label: 'Stopped' });
+		const failed = await task({ branch: 'agent/other' });
+		vi.setSystemTime(T0 + 2 * MINUTE);
+		await done(failed.id, false, 'It broke');
+		expect(m.timesOf(now(failed)).ended).toEqual({ at: T0 + 2 * MINUTE, label: 'Failed' });
+	});
+
+	test('a pipeline is not finished when Claude\'s turn ends: it waits at a plan to approve, and is finished at Ship', async () => {
+		const s = await task({ pipeline: newPipeline('bug') });
+		vi.setSystemTime(T0 + MINUTE);
+		await done(s.id);
+		expect(m.timesOf(now(s)).ended).toBeNull();
+		vi.setSystemTime(T0 + 2 * MINUTE);
+		agents.patchPipeline(s.id, (p) => ({ ...p, waiting: true, note: 'Approve the plan', reason: 'approve' }));
+		expect(m.timesOf(now(s)).ended).toEqual({ at: T0 + 2 * MINUTE, label: 'Waiting since' });
+		agents.patchPipeline(s.id, (p) => ({ ...p, step: 'code', waiting: false, note: null, reason: null }));
+		expect(now(s).ended).toBeNull();
+		vi.setSystemTime(T0 + 9 * MINUTE);
+		agents.patchPipeline(s.id, (p) => ({ ...p, step: 'ship', waiting: true, note: 'Ready to ship', reason: 'ship' }));
+		expect(m.timesOf(now(s)).ended).toEqual({ at: T0 + 9 * MINUTE, label: 'Finished' });
+		// Shipping it is the user's doing, not the agent's work.
+		vi.setSystemTime(T0 + 60 * MINUTE);
+		agents.patchPipeline(s.id, (p) => ({ ...p, step: 'done', waiting: false, note: null, reason: null }));
+		expect(m.timesOf(now(s)).ended).toEqual({ at: T0 + 9 * MINUTE, label: 'Finished' });
+	});
+});
+
+describe('times of a session saved before they were kept', () => {
+	test('there are none, and none are made up', async () => {
+		await boot(() => stored(session({ id: 'a', repoId: repoId() })));
+		expect(m.timesOf(agents.get('a')!)).toEqual({ started: null, ended: null });
+	});
+});
+
 // ---- saving and restoring ----------------------------------------------------
 
 describe('saving', () => {
