@@ -281,6 +281,8 @@ fn fork_point(main: &Git, tree: &Git) -> Result<String> {
 pub async fn worktree_list(state: State<'_, AppState>, id: String) -> Result<Vec<Worktree>> {
     let (git, active) = main_repo(&state, &id)?;
     let mut trees = list(&git)?;
+    // A commit checked out to run a review again on is the review's own business, gone within minutes.
+    trees.retain(|t| t.is_main || !crate::review::is_replay(&t.path));
     for t in trees.iter_mut() {
         t.active = match &active {
             Some(a) => paths::same(&t.path, a),

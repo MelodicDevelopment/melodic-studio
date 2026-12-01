@@ -28,7 +28,8 @@ export const MODELS = [
 	{ id: 'sonnet', name: 'Sonnet' },
 	{ id: 'haiku', name: 'Haiku' },
 ];
-export const DEFAULT_MODELS: Record<ClaudeStep, string> = { plan: 'sonnet', code: 'sonnet', review: 'haiku', fix: 'sonnet' };
+/** The review was Haiku until 0.8: it is what stands between the work and a coworker finding the bug, and the cheap part of a task. */
+export const DEFAULT_MODELS: Record<ClaudeStep, string> = { plan: 'sonnet', code: 'sonnet', review: 'sonnet', fix: 'sonnet' };
 
 export interface KindInfo {
 	id: WorkKind;
@@ -102,6 +103,20 @@ export interface Checked {
 	commits: number | null;
 	/** The review was sent only part of the diff: it was too large. */
 	truncated: boolean;
+	/** How the review went about it (`shared/review.ts`). Missing on tasks reviewed before 0.8, and on a quick fix. */
+	review?: ReviewHow;
+}
+
+/** A review's readers and its check, as the evidence tells it. */
+export interface ReviewHow {
+	/** The passes that answered, and the ones that did not, by their names. */
+	read: string[];
+	silent: string[];
+	/** The findings were checked against the code; `dropped` is how many the check threw out. */
+	checked: boolean;
+	dropped: number;
+	/** Checks learned from earlier misses that a finding came from. */
+	learned: number;
 }
 
 export interface Pipeline {

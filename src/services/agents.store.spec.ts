@@ -1579,7 +1579,7 @@ describe('restoring', () => {
 
 	test('a session saved before most fields existed gets them filled in: a task, in the main checkout, nothing waiting', async () => {
 		await boot(() => stored({ id: 'old', repoId: repoId(), cwd: repos.repo()!.path }));
-		expect(agents.get('old')).toEqual({ ...session({ id: 'old', repoId: repoId(), cwd: repos.repo()!.path, title: '', branch: null, isolated: false }), pipeline: null });
+		expect(agents.get('old')).toEqual({ ...session({ id: 'old', repoId: repoId(), cwd: repos.repo()!.path, title: '', branch: null, isolated: false }), pipeline: null, workReview: null });
 		expect(m.stateOf(agents.get('old')!)).toBe('finished');
 	});
 

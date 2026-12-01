@@ -16,13 +16,13 @@ import { samePath } from './agent-paths';
 import { AiService, type Ask } from './ai.service';
 import { BackendService, asAppError, type FileChange, type ReviewDiff } from './backend.service';
 import { RepoStore } from './repo.store';
+import { ReviewService, UnreadableReview, type ReviewResult, type ReviewRun } from './review.service';
 import { parseDiff, type DiffNote, type ParsedDiff } from '../shared/diff';
 import { fileName } from '../shared/format';
 import { nothingToReview, reviewOffers, sameRequest, type ReviewOffer, type ReviewRequest } from '../shared/review-offers';
 import {
 	MODELS,
 	RESOLVE_MAX_CHARS,
-	REVIEW_TOOLS,
 	applyResolutions,
 	commitMessagePrompt,
 	conflictListing,
@@ -30,9 +30,7 @@ import {
 	fixFindingsPrompt,
 	parseCommitMessage,
 	parseConflicts,
-	parseReview,
 	resolvePrompt,
-	reviewPrompt,
 	type CommitMessage,
 	type ExplainTarget,
 	type Finding,
@@ -65,6 +63,8 @@ export interface ReviewState {
 	raw: string;
 	/** What Claude last said while working (it may look at files before answering). */
 	progress: string;
+	/** How the review went about it: its readers, and whether their findings were checked. Null until it is done. */
+	how?: Pick<ReviewResult, 'passes' | 'checked' | 'dropped'> | null;
 }
 
 /** The file of a reviewed range that the main pane is showing, with its findings in place. */
@@ -189,7 +189,7 @@ export class AiFeaturesStore {
 	private _explainRun = 0;
 	private _explainAsk: Ask | null = null;
 	private _reviewRun = 0;
-	private _reviewAsk: Ask | null = null;
+	private _reviewAsk: ReviewRun | null = null;
 	private _proposalRun = 0;
 	private _proposalAsk: Ask | null = null;
 	private readonly _rangeDiffs = new Map<string, ParsedDiff>();
@@ -486,7 +486,7 @@ export class AiFeaturesStore {
 			return;
 		}
 		const run = ++this._reviewRun;
-		const base: ReviewState = { state: 'collecting', request: req, range: null, summary: '', findings: [], error: '', raw: '', progress: '' };
+		const base: ReviewState = { state: 'collecting', request: req, range: null, summary: '', findings: [], error: '', raw: '', progress: '', how: null };
 		this._rangeDiffs.clear();
 		this.reviewView.set(null);
 		this.fixSent.set(new Set());
@@ -506,37 +506,33 @@ export class AiFeaturesStore {
 			}
 			state = { ...base, state: 'running', range };
 			this.reviewed.set(state);
-			const ask = this.ai.ask({
-				prompt: reviewPrompt({ scope: req.scope, agent: req.agent, branch: this.repos.status()?.branch ?? '', against: range.against, commits: range.commits, files: range.files, diff: text, truncated: range.truncated }),
-				tools: REVIEW_TOOLS,
-				model: MODELS.review,
-				onText: (soFar) => {
-					// Before the answer Claude may say what it is looking up; the answer itself is JSON, not for showing.
-					const last = soFar.trim().split(/\n{2,}/).pop() ?? '';
-					if (run === this._reviewRun && last && !/^[`{[]/.test(last)) {
-						this.reviewed.set({ ...state, progress: last.slice(0, 240) });
+			const ask = Injector.get(ReviewService).run({
+				input: { scope: req.scope, agent: req.agent, branch: this.repos.status()?.branch ?? '', against: range.against, commits: range.commits, files: range.files, diff: text, truncated: range.truncated },
+				repoId: id,
+				onProgress: (progress) => {
+					if (run === this._reviewRun) {
+						this.reviewed.set({ ...state, progress });
 					}
 				},
 			});
 			this._reviewAsk = ask;
-			const answer = await ask.result;
+			const review = await ask.result;
 			if (run !== this._reviewRun) {
 				return;
 			}
-			const review = parseReview(answer, range.files.map((f) => f.path));
-			if (!review) {
-				const error = 'Claude answered, but not with a list of findings. Its answer is below.';
-				this.reviewed.set({ ...state, state: 'error', error, raw: answer.trim() });
+			this.reviewed.set({ ...state, state: 'done', summary: review.summary, findings: review.findings, how: { passes: review.passes, checked: review.checked, dropped: review.dropped } });
+		} catch (e) {
+			if (run !== this._reviewRun) {
+				return;
+			}
+			if (e instanceof UnreadableReview) {
+				this.reviewed.set({ ...state, state: 'error', error: 'Claude answered, but not with a list of findings. Its answer is below.', raw: e.raw });
 				this.toast.error('The review could not be read', 'Claude did not answer in the expected format. Run the review again.');
 				return;
 			}
-			this.reviewed.set({ ...state, state: 'done', summary: review.summary, findings: review.findings });
-		} catch (e) {
-			if (run === this._reviewRun) {
-				const error = asAppError(e).message.slice(0, 600);
-				this.reviewed.set({ ...state, state: 'error', error });
-				this.toast.error('The review did not finish', error.slice(0, 300));
-			}
+			const error = asAppError(e).message.slice(0, 600);
+			this.reviewed.set({ ...state, state: 'error', error });
+			this.toast.error('The review did not finish', error.slice(0, 300));
 		} finally {
 			if (run === this._reviewRun) {
 				this._reviewAsk = null;

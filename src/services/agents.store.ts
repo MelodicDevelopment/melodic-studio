@@ -29,7 +29,8 @@ import { samePath } from './agent-paths';
 import { prepareImage, type Attachment } from './agent-images';
 import { IMAGE_TYPES, MAX_IMAGES } from '../shared/images';
 import { TerminalStore } from './terminal.store';
-import { INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixProblemsPrompt, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, type InvestigationReport } from './ai-prompts';
+import { INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixFindingsPrompt, fixProblemsPrompt, pipelineReviewNote, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, type Finding, type InvestigationReport } from './ai-prompts';
+import { ReviewService, silentPasses, type ReviewRun } from './review.service';
 import { LspService, type Impact, type Problem } from './lsp.service';
 import { changesSince, languageOf } from './lsp/protocol';
 import { leftoverRecording } from '../shared/replay';
@@ -100,6 +101,8 @@ export interface AgentSession {
 	investigation: Investigation | null;
 	/** What the language servers made of the files a task changed, as of its last turn. Null: not looked at. */
 	check: WorkCheck | null;
+	/** What a review made of everything a task has changed, as of its last turn. Missing or null: not reviewed. */
+	workReview?: WorkReview | null;
 	/** The brief of its last turn, when that turn ended with one. Cleared when a turn starts. */
 	brief: Brief | null;
 	/** A short name for the task, from its first brief. Null until then: `title` (the first words of the prompt) stands in. */
@@ -128,9 +131,35 @@ export interface WorkCheck {
 	finished: boolean;
 }
 
+/**
+ * The review of an open-ended task's work, made when its turn ends (`AgentsStore.reviewWork`): the same
+ * readers and check as any review, over everything in its worktree since it started. Findings are
+ * Claude's words: text only.
+ */
+export interface WorkReview {
+	state: 'reading' | 'done' | 'failed';
+	summary: string;
+	findings: Finding[];
+	/** What it read, as a mark of the diff: work that has not changed since is not read twice. */
+	mark: string;
+	/** What the diff started from, for the fix's prompt. */
+	against: string;
+	at: number;
+	cost: number;
+	/** Readers that gave no answer, by name; whether the findings were checked against the code; whether the diff was cut. */
+	silent: string[];
+	checked: boolean;
+	truncated: boolean;
+	/** Why there is no review, when it failed. */
+	error: string;
+	/** The findings were handed to the agent to fix. */
+	sent: boolean;
+}
+
 /** More changed files than this and only the first ones are checked. */
 const MAX_CHECKED = 60;
 const CHECK_KEY = 'studio.agents.check';
+const REVIEW_KEY = 'studio.agents.review';
 /** The Merge dialog's "delete the worktree and branch afterwards" box, as the user last left it. */
 const CLEANUP_KEY = 'studio.agents.merge-cleanup';
 
@@ -418,6 +447,8 @@ function revive(saved: unknown[]): AgentSession[] {
 				...s,
 				// A check does not outlive the app either. One saved before it knew what was new is not shown as if it did.
 				check: s.check?.state === 'done' && Array.isArray(s.check.impact) ? s.check : null,
+				// A review that was going when the app closed is not going now.
+				workReview: s.workReview?.state === 'done' && Array.isArray(s.workReview.findings) ? s.workReview : null,
 				items: Array.isArray(s.items) ? s.items : [],
 				// Nothing survives a restart mid-run.
 				status: s.status === 'failed' ? 'failed' : 'idle',
@@ -486,12 +517,26 @@ function readCleanupSetting(): boolean {
 	}
 }
 
-function readCheckSetting(): boolean {
+function readCheckSetting(key = CHECK_KEY): boolean {
 	try {
-		return localStorage.getItem(CHECK_KEY) !== 'off';
+		return localStorage.getItem(key) !== 'off';
 	} catch {
 		return true;
 	}
+}
+
+/** What the user first asked of a session, in their words. */
+function firstAsked(s: AgentSession): string {
+	return s.items.find((i) => i.kind === 'user')?.text ?? '';
+}
+
+/** A short mark of a text: the same text gives the same mark. Not for anything that must not collide. */
+function markOf(text: string): string {
+	let h = 5381;
+	for (let i = 0; i < text.length; i++) {
+		h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+	}
+	return `${text.length}:${(h >>> 0).toString(36)}`;
 }
 
 @Injectable()
@@ -912,6 +957,7 @@ export class AgentsStore {
 		}
 		if (ok && !stopped && session.kind === 'task' && session.mode !== 'plan') {
 			void this.checkWork(key);
+			void this.reviewWork(key);
 		}
 		if (session.repoId === this.repos.repo()?.id) {
 			// Whatever it changed should show up without waiting for the next poll.
@@ -1242,8 +1288,9 @@ export class AgentsStore {
 		const names = images.map((a) => a.name);
 		const model = options.turn?.model ? { model: options.turn.model } : session.model ? { model: session.model } : {};
 		const sent: AgentItem = { kind: 'user', text: options.shown ?? text, ...(names.length ? { images: names } : {}) };
-		// What the language servers said is about the files as they were; the turn changes them.
-		this.update(id, (s) => ({ ...s, status: 'running', stopped: false, unread: false, check: null, brief: null, items: [...s.items, sent] }));
+		// What the language servers said is about the files as they were; the turn changes them. A review still reading them stops.
+		this._reviews.get(id)?.run?.cancel();
+		this.update(id, (s) => ({ ...s, status: 'running', stopped: false, unread: false, check: null, workReview: s.workReview?.state === 'done' ? s.workReview : null, brief: null, items: [...s.items, sent] }));
 		this._live.add(id);
 		try {
 			for (const image of images) {
@@ -1828,6 +1875,98 @@ export class AgentsStore {
 				this.update(id, (s) => ({ ...s, check: null }), false);
 			}
 		}
+	}
+
+	// ---- the review of a task's work -------------------------------------------------
+
+	/** Review an open-ended task's work when its turn ends. Off in Settings > Review. */
+	readonly reviewsOn = signal(readCheckSetting(REVIEW_KEY));
+
+	setReviews(on: boolean): void {
+		this.reviewsOn.set(on);
+		try {
+			localStorage.setItem(REVIEW_KEY, on ? 'on' : 'off');
+		} catch {
+			/* private mode: it holds for this run */
+		}
+	}
+
+	private readonly _reviews = new Map<string, { n: number; run: ReviewRun | null }>();
+
+	/**
+	 * A task's turn has ended: have its work reviewed, so what a coworker would find on the pull
+	 * request is found here first. Only an open-ended task in a worktree of its own: a pipeline has its
+	 * Review step, and in the main checkout the uncommitted work is not only the agent's. Work that has
+	 * not changed since the last review is not read again (`force` reads it anyway). Nothing is sent
+	 * to the agent by this; `fixReview` does that, on a click.
+	 */
+	async reviewWork(id: string, force = false): Promise<void> {
+		const session = this.find(id);
+		if (!session || session.kind !== 'task' || session.pipeline || !session.isolated || !session.base || (!force && !this.reviewsOn())) {
+			return;
+		}
+		const was = this._reviews.get(id);
+		was?.run?.cancel();
+		const mine = { n: (was?.n ?? 0) + 1, run: null as ReviewRun | null };
+		this._reviews.set(id, mine);
+		// Another turn has started, or a later review has: this one is about files that have moved on.
+		const stale = (): boolean => this._reviews.get(id) !== mine || this.find(id)?.status === 'running';
+		const blank: WorkReview = { state: 'reading', summary: '', findings: [], mark: '', against: '', at: Date.now(), cost: 0, silent: [], checked: false, truncated: false, error: '', sent: false };
+		try {
+			const { text, ...range } = await this.backend.pipelineReviewDiff(session.repoId, session.cwd, session.base);
+			if (stale()) {
+				return;
+			}
+			if (!range.files.length || !text.trim()) {
+				this.update(id, (s) => ({ ...s, workReview: null }), false);
+				return;
+			}
+			const mark = markOf(text);
+			const last = this.find(id)?.workReview;
+			if (!force && last?.state === 'done' && last.mark === mark) {
+				return;
+			}
+			const reading: WorkReview = { ...blank, mark, against: range.against, truncated: range.truncated };
+			this.update(id, (s) => ({ ...s, workReview: reading }), false);
+			let cost = 0;
+			mine.run = Injector.get(ReviewService).run({
+				input: { scope: 'work', agent: true, branch: session.branch ?? '', against: range.against, commits: range.commits, files: range.files, diff: text, truncated: range.truncated },
+				repoId: session.repoId,
+				where: { repoId: session.repoId, cwd: session.cwd },
+				note: pipelineReviewNote(session.task || firstAsked(session) || session.title, 'task'),
+				onCost: (usd) => (cost += usd),
+			});
+			const review = await mine.run.result;
+			if (stale()) {
+				return;
+			}
+			this.update(id, (s) => ({ ...s, workReview: { ...reading, state: 'done', summary: review.summary, findings: review.findings, at: Date.now(), cost, silent: silentPasses(review.passes), checked: review.checked } }), false);
+			const bugs = review.findings.filter((f) => f.severity === 'bug').length;
+			if (bugs && !this.watching(this.find(id) ?? session)) {
+				this.toast.show({ variant: 'warning', title: `The review found ${bugs === 1 ? 'a bug' : `${bugs} bugs`} in ${nameOf(session)}`, message: review.findings.find((f) => f.severity === 'bug')?.title ?? '', duration: 9000 });
+			}
+		} catch (e) {
+			// Stopped by a new turn says nothing; anything else is said where the review would have been.
+			if (!stale()) {
+				this.update(id, (s) => ({ ...s, workReview: { ...blank, state: 'failed', error: asAppError(e).message.slice(0, 300) } }), false);
+			}
+		} finally {
+			if (this._reviews.get(id) === mine) {
+				mine.run = null;
+			}
+		}
+	}
+
+	/** Hand what the review found (bugs and risks; all of it when there is nothing else) back to the agent, as its next turn. */
+	async fixReview(id: string): Promise<void> {
+		const review = this.find(id)?.workReview;
+		const worth = review?.findings.filter((f) => f.severity !== 'nit') ?? [];
+		const list = worth.length ? worth : (review?.findings ?? []);
+		if (!review || !list.length) {
+			return;
+		}
+		this.update(id, (s) => ({ ...s, workReview: s.workReview ? { ...s.workReview, sent: true } : s.workReview }), false);
+		await this.send(id, fixFindingsPrompt(list, review.against, 'work'), { shown: `Asked Claude to fix what the review found:\n${list.map((f) => `${f.file}${f.line !== null ? `:${f.line}` : ''} ${f.title}`).join('\n')}` });
 	}
 
 	/** Hand the errors the language servers found back to the agent, as its next turn. */

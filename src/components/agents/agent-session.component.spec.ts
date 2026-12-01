@@ -1168,3 +1168,116 @@ describe('an investigation', () => {
 		expect(agents.get('s1')).toBeNull();
 	});
 });
+
+describe('the review of its work', () => {
+	type Work = NonNullable<AgentSession['workReview']>;
+	const BUG = { file: 'src/player/queue.ts', line: 17, severity: 'bug' as const, title: 'The timer is never cancelled', detail: 'Changing the date leaves it running.', by: ['state' as const], checked: true };
+	const RISK = { file: 'src/app/main.ts', line: 40, severity: 'risk' as const, title: 'No check for an empty queue', detail: '', lesson: 'l1' };
+	const NIT = { file: 'src/app/main.ts', line: 3, severity: 'nit' as const, title: 'Name could be clearer', detail: '' };
+	const work = (over: Partial<Work> = {}): Work => ({ state: 'done', summary: 'One bug holds.', findings: [BUG, RISK, NIT], mark: '1:a', against: 'bbbbbbb', at: 1, cost: 0.84, silent: [], checked: true, truncated: false, error: '', sent: false, ...over });
+	const reviewPill = (el: HTMLElement): HTMLElement | null => all(el, '.status button, .status span').find((x) => /review findings?$|^Reviewed: nothing found$|^Reviewing…$|^Not reviewed$|^\d+ nits?$/.test(read(x))) ?? null;
+
+	test('is a pill beside the language servers\' one that counts what matters, and starts folded', async () => {
+		const el = await pane(session({ workReview: work() }));
+		expect(read(reviewPill(el)!)).toBe('2 review findings');
+		expect(reviewPill(el)!.getAttribute('aria-expanded')).toBe('false');
+		expect(read(el)).not.toContain('The timer is never cancelled');
+	});
+
+	test('says so while it reads, when nothing was found, and when the work could not be reviewed', async () => {
+		expect(read(reviewPill(await pane(session({ workReview: work({ state: 'reading', findings: [] }) })))!)).toBe('Reviewing…');
+		document.body.replaceChildren();
+		expect(read(reviewPill(await pane(session({ workReview: work({ findings: [] }) })))!)).toBe('Reviewed: nothing found');
+		document.body.replaceChildren();
+		expect(read(reviewPill(await pane(session({ workReview: work({ findings: [NIT] }) })))!)).toBe('1 nit');
+		document.body.replaceChildren();
+		const failed = await pane(session({ workReview: work({ state: 'failed', findings: [], error: 'not signed in' }) }));
+		expect(read(reviewPill(failed)!)).toBe('Not reviewed');
+		await press(reviewPill(failed));
+		expect(read(failed)).toContain('The review did not finish: not signed in');
+	});
+
+	test('a session that was never reviewed has no pill', async () => {
+		expect(reviewPill(await pane(session()))).toBeNull();
+	});
+
+	test('the pill unfolds the verdict, its cost and each finding with its place, as text', async () => {
+		const el = await pane(session({ workReview: work() }));
+		await press(reviewPill(el));
+		const shown = read(el);
+		expect(shown).toContain('3 findings. One bug holds. · $0.84');
+		expect(shown).toContain('src/player/queue.ts:17 bug The timer is never cancelled');
+		expect(shown).toContain('src/app/main.ts:40 risk · learned check No check for an empty queue');
+		await press(reviewPill(el));
+		expect(read(el)).not.toContain('The timer is never cancelled');
+	});
+
+	test('what the review did not cover is said with it', async () => {
+		const el = await pane(session({ workReview: work({ silent: ['State and timing'], checked: false, truncated: true }) }));
+		await press(reviewPill(el));
+		const shown = read(el);
+		expect(shown).toContain('The reader for "State and timing" gave no answer.');
+		expect(shown).toContain('Its findings were not checked against the code: that step failed.');
+		expect(shown).toContain('The diff was too long to send whole');
+	});
+
+	test('a finding opens its place in the task\'s checkout', async () => {
+		const el = await pane(session({ workReview: work() }));
+		await press(reviewPill(el));
+		const open = vi.spyOn(agents, 'openPlace').mockResolvedValue(undefined);
+		await press(button(el, 'src/player/queue.ts:17'));
+		expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }), 'src/player/queue.ts', 17);
+	});
+
+	test('Ask Claude to fix them is the only thing that sends the findings to the agent, and says it was done', async () => {
+		const el = await pane(session({ workReview: work() }));
+		expect(w.sent('agent_start')).toEqual([]);
+		await press(reviewPill(el));
+		await press(button(el, 'Ask Claude to fix them'));
+		const sent = w.sent('agent_start');
+		expect(sent.length).toBe(1);
+		expect(String(sent[0].args.prompt)).toContain('The timer is never cancelled');
+		expect(String(sent[0].args.prompt)).not.toContain('Name could be clearer');
+		expect(read(transcript(el))).toContain('Asked Claude to fix what the review found:');
+		expect(agents.get('s1')!.workReview!.sent).toBe(true);
+	});
+
+	test('Review again reads the work as it is now', async () => {
+		const el = await pane(session({ workReview: work() }));
+		await press(reviewPill(el));
+		const again = vi.spyOn(agents, 'reviewWork').mockResolvedValue(undefined);
+		await press(button(el, 'Review again'));
+		expect(again).toHaveBeenCalledWith('s1', true);
+	});
+
+	test('"Something got past it" opens the box that teaches the review, for this task\'s work', async () => {
+		const { ReviewMemoryStore } = await import('../../services/review-memory.store');
+		const memory = w.get(ReviewMemoryStore);
+		const el = await pane(session({ workReview: work() }));
+		await press(reviewPill(el));
+		await press(button(el, 'Something got past it…'));
+		expect(memory.draft()).toEqual({ repoId: REPO, repo: expect.any(String), branch: 'agent/s1', text: '', tree: { cwd: TREE, base: 'b'.repeat(40) } });
+	});
+});
+
+describe('a message that passes on what someone else found', () => {
+	const FEEDBACK = 'Some feedback from a coworker on the PR\n\n[PR 31068] [LOW] After a successful save with all rows answered, save() starts _goHomeSoon() and schedules navigation to /home.';
+
+	test('offers to teach the review, with the message as what was found', async () => {
+		const { ReviewMemoryStore } = await import('../../services/review-memory.store');
+		const memory = w.get(ReviewMemoryStore);
+		const el = await pane(session({ items: [{ kind: 'user', text: 'Add a shuffle button to the player' }, { kind: 'text', text: 'Done.' }, { kind: 'user', text: FEEDBACK }] }));
+		const teach = all(transcript(el), 'button').filter((b) => read(b) === 'Teach the review this');
+		expect(teach.length).toBe(1);
+		await press(teach[0]);
+		expect(memory.draft()).toMatchObject({ repoId: REPO, branch: 'agent/s1', text: FEEDBACK, tree: { cwd: TREE, base: 'b'.repeat(40) } });
+	});
+
+	test('an ordinary request, and a question to the repository, offer nothing', async () => {
+		const el = await pane(session());
+		expect(read(transcript(el))).not.toContain('Teach the review this');
+		document.body.replaceChildren();
+		const asked = await pane(question({ items: [{ kind: 'user', text: FEEDBACK }] }));
+		expect(read(transcript(asked))).not.toContain('Teach the review this');
+	});
+});

@@ -66,6 +66,39 @@ async function answer(text: string, ask = asks().at(-1)): Promise<void> {
 	await tick();
 }
 
+const isPass = (c: Call): boolean => /^\[review-(push|state|reach)\]/.test(prompt(c));
+const isCheck = (c: Call): boolean => prompt(c).startsWith('[review-verify]');
+const answered = new Set<string>();
+/** The questions of the review that is going: its three readers, then the check of what they raised. */
+const passes = (): Call[] => asks().filter((c) => isPass(c) && !answered.has(keyOf(c)));
+
+/**
+ * A review is answered: its first reader (the changed lines) says `text`, the other two find nothing,
+ * and the check lets every finding stand. An answer that is not a list of findings is what all three say.
+ */
+async function answerReview(text: string): Promise<void> {
+	const readable = /"findings"/.test(text);
+	for (const ask of passes()) {
+		answered.add(keyOf(ask));
+		await answer(prompt(ask).startsWith('[review-push]') || !readable ? text : JSON.stringify({ summary: '', findings: [] }), ask);
+	}
+	await tick();
+	for (const ask of asks().filter((c) => isCheck(c) && !answered.has(keyOf(c)))) {
+		answered.add(keyOf(ask));
+		await answer(JSON.stringify({ summary: '', verdicts: [] }), ask);
+	}
+	await tick();
+}
+
+/** Claude Code fails on every question of the review. */
+async function failsReview(error: string): Promise<void> {
+	for (const ask of passes()) {
+		answered.add(keyOf(ask));
+		await fails(error, ask);
+	}
+	await tick();
+}
+
 /** Claude Code fails on a question. */
 async function fails(error: string, ask = asks().at(-1)): Promise<void> {
 	w.emit('agent-done', { key: keyOf(ask), ok: false, error });
@@ -99,7 +132,7 @@ async function agentInWorktree(): Promise<AgentSession> {
 async function reviewed(findings: Record<string, unknown>[] = [BUG, RISK]): Promise<Finding[]> {
 	void ai.review({ scope: 'push' });
 	await tick();
-	await answer(review(findings));
+	await answerReview(review(findings));
 	expect(ai.reviewed()?.state).toBe('done');
 	return ai.reviewed()!.findings;
 }
@@ -177,7 +210,7 @@ describe('Claude Code on this computer', () => {
 		const run = ai.review({ scope: 'push' });
 		await tick(8);
 		expect(ai.reviewed()?.state).toBe('running');
-		await answer(review([BUG]));
+		await answerReview(review([BUG]));
 		await run;
 		await tick(8);
 		expect(ai.reviewed()).toMatchObject({ state: 'done' });
@@ -495,7 +528,7 @@ describe('review', () => {
 		const run = ai.review({ scope: 'push' });
 		await tick();
 		expect(w.sent('ai_review_diff').map((c) => c.args)).toEqual([{ id: repos.repo()!.id, scope: 'push', base: null }]);
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(3);
 		expect(options(asks()[0])).toEqual({ tools: ['Read', 'Grep', 'Glob'], model: 'sonnet', quick: true });
 		expect(asks()[0].args.mode).toBe('default');
 		expect(prompt(asks()[0])).toContain('+new');
@@ -505,11 +538,12 @@ describe('review', () => {
 		expect(rv.range).toMatchObject({ base: RANGE.base, head: RANGE.head, against: 'origin/main' });
 		expect(rv.range).not.toHaveProperty('text');
 		expect(ai.panelTab()).toBe('review');
-		await answer(review([NIT, RISK, BUG], 'One real problem.'));
+		await answerReview(review([NIT, RISK, BUG], 'One real problem.'));
 		await run;
 		expect(ai.reviewed()).toMatchObject({ state: 'done', summary: 'One real problem.', error: '' });
 		expect(ai.reviewed()!.findings.map((f) => f.severity)).toEqual(['bug', 'risk', 'nit']);
-		expect(ai.reviewed()!.findings[0]).toEqual(BUG);
+		// Each finding says which reader raised it.
+		expect(ai.reviewed()!.findings[0]).toEqual({ ...BUG, by: ['diff'] });
 	});
 
 	test('a branch: compared with the branch named', async () => {
@@ -539,8 +573,8 @@ describe('review', () => {
 		const sent = w.calls.slice(before).map((c) => c.cmd);
 		expect(sent).toContain('ai_review_diff');
 		expect(sent.filter((cmd) => /^(pr_|issue_|jira_|ci_|host_|commit_|push|files_|write_file|discard_|stash_|branch_|merge_|worktree_add|worktree_remove)/.test(cmd))).toEqual([]);
-		// Its one question is the only thing Claude was started for.
-		expect(w.calls.slice(before).filter((c) => c.cmd === 'agent_start').length).toBe(1);
+		// Its questions are the only thing Claude was started for: three readers, and the check of what they raised.
+		expect(w.calls.slice(before).filter((c) => c.cmd === 'agent_start').length).toBe(4);
 	});
 
 	test('a diff with nothing in it is not sent to Claude', async () => {
@@ -557,9 +591,9 @@ describe('review', () => {
 		void ai.review({ scope: 'push' });
 		await tick();
 		says('Checking how next() is called.');
-		expect(ai.reviewed()?.progress).toBe('Checking how next() is called.');
+		expect(ai.reviewed()?.progress).toBe('Callers and ways around: Checking how next() is called.');
 		says('{"summary": "Fine", "findings": []}');
-		expect(ai.reviewed()?.progress).toBe('Checking how next() is called.');
+		expect(ai.reviewed()?.progress).toBe('Callers and ways around: Checking how next() is called.');
 		expect(ai.reviewed()?.state).toBe('running');
 	});
 
@@ -571,7 +605,7 @@ describe('review', () => {
 		await ai.review({ scope: 'push' });
 		await tick();
 		expect(w.sent('ai_review_diff').length).toBe(1);
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(3);
 		expect(w.toasts.length).toBe(toasts);
 		expect(ai.panelTab()).toBe('review');
 		expect(ai.reviewing({ scope: 'push' })).toBe(true);
@@ -583,7 +617,7 @@ describe('review', () => {
 		await ai.review({ scope: 'branch' });
 		await tick();
 		expect(w.sent('ai_review_diff').length).toBe(1);
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(3);
 		expect(w.toasts.at(-1)).toMatchObject({ kind: 'info', title: 'A review is already running' });
 		expect(ai.reviewed()?.request).toEqual({ scope: 'push' });
 		expect(ai.reviewing({ scope: 'branch' })).toBe(false);
@@ -592,16 +626,17 @@ describe('review', () => {
 	test('once it has finished, another can start', async () => {
 		await reviewed([BUG]);
 		expect(ai.reviewing({ scope: 'push' })).toBe(false);
+		const before = asks().length;
 		void ai.review({ scope: 'branch' });
 		await tick();
-		expect(asks().length).toBe(2);
+		expect(asks().length).toBe(before + 3);
 		expect(ai.reviewed()).toMatchObject({ state: 'running', request: { scope: 'branch' }, findings: [] });
 	});
 
 	test('an answer that is no list of findings is kept as it came, and said', async () => {
 		const run = ai.review({ scope: 'push' });
 		await tick();
-		await answer('It all looks good to me!\n');
+		await answerReview('It all looks good to me!\n');
 		await run;
 		expect(ai.reviewed()).toMatchObject({ state: 'error', raw: 'It all looks good to me!', findings: [] });
 		expect(ai.reviewed()!.error).not.toBe('');
@@ -611,7 +646,7 @@ describe('review', () => {
 	test('Claude Code failing is said', async () => {
 		const run = ai.review({ scope: 'push' });
 		await tick();
-		await fails('rate limited');
+		await failsReview('rate limited');
 		await run;
 		expect(ai.reviewed()).toMatchObject({ state: 'error', error: 'rate limited' });
 		expect(ai.reviewed()!.range).not.toBeNull();
@@ -634,8 +669,8 @@ describe('review', () => {
 		await run;
 		await tick();
 		expect(ai.reviewed()?.state).toBe('stopped');
-		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual([keyOf(ask)]);
-		await answer(review([BUG]), ask);
+		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual(asks().map(keyOf));
+		await answerReview(review([BUG]));
 		expect(ai.reviewed()).toMatchObject({ state: 'stopped', findings: [] });
 		expect(errors()).toEqual([]);
 	});
@@ -686,11 +721,11 @@ describe('each feature is a run of its own', () => {
 		await tick();
 		const reviewing = ai.review({ scope: 'push' });
 		await tick();
-		const [commitAsk, explainAsk, reviewAsk] = asks();
+		const [commitAsk, explainAsk, ...reviewAsks] = asks();
 		ai.stopReview();
 		await reviewing;
 		await tick();
-		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual([keyOf(reviewAsk)]);
+		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual(reviewAsks.map(keyOf));
 		expect(ai.writing()).toBe(true);
 		expect(ai.explanation()?.state).toBe('running');
 		await answer('Explained.', explainAsk);
@@ -855,7 +890,7 @@ describe('the checkout on screen changes', () => {
 		expect(ai.reviewed()).toBeNull();
 		expect(w.sent('agent_stop').map((c) => c.args.key)).toContain(keyOf(reviewAsk));
 		// Its answer, had it been on its way, lands nowhere.
-		await answer(review([BUG]), reviewAsk);
+		await answerReview(review([BUG]));
 		expect(ai.reviewed()).toBeNull();
 		expect(errors()).toEqual([]);
 	});
@@ -894,11 +929,11 @@ describe('the checkout on screen changes', () => {
 		await tick(8);
 		expect(repos.repo()?.worktree).toBe(session.cwd);
 		expect(w.sent('ai_review_diff').at(-1)!.args).toEqual({ id: session.repoId, scope: 'work', base: session.base });
-		expect(asks().length).toBe(before + 1);
+		expect(asks().length).toBe(before + 3);
 		// The old checkout's findings are gone; the new review stands, and is still running.
 		expect(ai.reviewed()).toMatchObject({ state: 'running', request: { scope: 'work', base: session.base, agent: true }, findings: [] });
 		expect(w.sent('agent_stop')).toEqual([]);
-		await answer(review([RISK]));
+		await answerReview(review([RISK]));
 		await run;
 		expect(ai.reviewed()).toMatchObject({ state: 'done' });
 		expect(ai.reviewed()!.findings.map((f) => f.title)).toEqual(['No check for empty']);

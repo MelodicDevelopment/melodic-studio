@@ -145,6 +145,29 @@ export const aiPanelStyles = () => css`
 		color: var(--ml-color-text-muted);
 		overflow-wrap: anywhere;
 	}
+	.how {
+		margin-top: 10px;
+		font-size: 12px;
+		color: var(--ml-color-text-muted);
+	}
+	/* Under the findings, where a reader who knows of one more would look. */
+	.missed {
+		all: unset;
+		display: block;
+		margin-top: 8px;
+		font-size: 12px;
+		color: var(--ml-color-text-secondary);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		cursor: pointer;
+	}
+	.missed:hover {
+		color: var(--ml-color-text);
+	}
+	.missed:focus-visible {
+		outline: 2px solid var(--ml-color-primary);
+		outline-offset: 2px;
+	}
 	.notice {
 		margin-top: 10px;
 		padding: 8px 10px;

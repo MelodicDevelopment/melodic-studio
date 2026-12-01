@@ -58,13 +58,33 @@ async function endTurn(id: string, o: { text?: string; did?: string; needs?: str
 	await tick();
 }
 
-/** The review's one-shot question is answered with these findings. */
+const answered = new Set<unknown>();
+const tagged = (c: Call, tag: RegExp): boolean => tag.test(prompt(c)) && !answered.has(c.args.key);
+function reply(c: Call, result: string, cost = 0): void {
+	answered.add(c.args.key);
+	w.emit('agent-event', { key: c.args.key, event: { type: 'result', subtype: 'success', is_error: false, result, total_cost_usd: cost } });
+	w.emit('agent-done', { key: c.args.key, ok: true, error: '' });
+}
+
+/**
+ * The review is answered: its first reader (the changed lines) with these findings, the other two
+ * with none, and the check of what was raised lets every finding stand. `raw` is what all three say
+ * instead, for an answer nobody can read. The cost is the first reader's.
+ */
 async function answerReview(findings: Record<string, unknown>[], o: { summary?: string; cost?: number; raw?: string } = {}): Promise<void> {
-	const key = asks().at(-1)!.args.key;
-	w.emit('agent-event', { key, event: { type: 'result', subtype: 'success', is_error: false, result: o.raw ?? JSON.stringify({ summary: o.summary ?? 'Looked at it.', findings }), total_cost_usd: o.cost ?? 0 } });
-	w.emit('agent-done', { key, ok: true, error: '' });
+	for (const ask of asks().filter((c) => tagged(c, /^\[review-(push|state|reach)\]/))) {
+		const first = prompt(ask).startsWith('[review-push]');
+		reply(ask, o.raw ?? JSON.stringify(first ? { summary: o.summary ?? 'Looked at it.', findings } : { summary: '', findings: [] }), first ? (o.cost ?? 0) : 0);
+	}
+	await tick();
+	for (const ask of asks().filter((c) => tagged(c, /^\[review-verify\]/))) {
+		reply(ask, JSON.stringify({ summary: '', verdicts: [] }));
+	}
 	await tick();
 }
+
+/** The questions of one review: three readers, and a check when they raised something. */
+const READERS = 3;
 
 async function begin(kind: WorkKind, extra: { models?: Record<string, string> } = {}): Promise<string> {
 	expect(await pipes.start({ task: TASK, kind, branch: BRANCH, ...extra })).toBe(true);
@@ -195,9 +215,9 @@ describe('starting a task', () => {
 		expect(options(asks()[0]).model).toBe('opus');
 	});
 
-	test('the review runs on Haiku unless another model was picked', async () => {
+	test('the review runs on Sonnet unless another model was picked, every reader of it', async () => {
 		await reviewing();
-		expect(options(asks()[0]).model).toBe('haiku');
+		expect(asks().map((c) => options(c).model)).toEqual(['sonnet', 'sonnet', 'sonnet']);
 	});
 
 	test('images given with the task go with its first turn, by the names they were saved under', async () => {
@@ -359,7 +379,7 @@ describe('after the code: commit, push, review, test', () => {
 		const s = session(id);
 		expect(w.sent('pipeline_review_diff').map((c) => c.args)).toEqual([{ id: s.repoId, cwd: s.cwd, base: s.base }]);
 		expect(s.base).toBeTruthy();
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
 		const ask = asks()[0];
 		expect(ask.args.id).toBe(s.repoId);
 		expect(ask.args.cwd).toBe(s.cwd);
@@ -409,7 +429,7 @@ describe('after the code: commit, push, review, test', () => {
 		expect(pipe(id).pushed).toBe('Committed abc1234; not pushed: remote: permission denied.');
 		expect(pipe(id).steps.code.lines).toContain(pipe(id).pushed);
 		expect(pipe(id).waiting).toBe(false);
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
 		await answerReview([]);
 		expect(pipe(id).reason).toBe('ship');
 	});
@@ -430,7 +450,7 @@ describe('after the code: commit, push, review, test', () => {
 		w.on('pipeline_commit', () => ({ committed: false, head: '', pushed: false, pushError: null }));
 		const id = await reviewing();
 		expect(pipe(id).pushed).toBeNull();
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
 	});
 
 	test('a worktree with nothing changed is not sent to Claude for review, and is still tested', async () => {
@@ -592,7 +612,7 @@ describe('what the review holds up', () => {
 		const since = w.calls.slice(before).map((c) => c.cmd);
 		expect(since.indexOf('pipeline_commit')).toBeGreaterThanOrEqual(0);
 		expect(since.indexOf('pipeline_commit')).toBeLessThan(since.indexOf('pipeline_review_diff'));
-		expect(asks().length).toBe(2);
+		expect(asks().length).toBe(READERS * 2);
 		expect(turns().length).toBe(2);
 		expect(pipe(id).waiting).toBe(false);
 		await answerReview([]);
@@ -601,7 +621,9 @@ describe('what the review holds up', () => {
 
 	test('a review that Claude Code fails stops the task and says why', async () => {
 		const id = await reviewing();
-		w.emit('agent-done', { key: asks()[0].args.key, ok: false, error: 'rate limited' });
+		for (const ask of asks()) {
+			w.emit('agent-done', { key: ask.args.key, ok: false, error: 'rate limited' });
+		}
 		await tick();
 		expect(pipe(id).waiting).toBe(true);
 		expect(pipe(id).step).toBe('review');
@@ -646,7 +668,7 @@ describe('failing tests', () => {
 		expect(w.sent('pipeline_commit').length).toBe(2);
 		expect(w.sent('pipeline_commit')[1].args.message).toBe('Fix 1: Reset the cursor at the end.');
 		expect(pipe(id).steps.fix.lines).toContain(`Committed abc1234 and pushed ${BRANCH}.`);
-		expect(asks().length).toBe(2);
+		expect(asks().length).toBe(READERS * 2);
 		expect(pipe(id).step).toBe('review');
 		await answerReview([]);
 		expect(w.sent('pipeline_test_run').length).toBe(2);
@@ -838,14 +860,14 @@ describe('Stop', () => {
 		await tick();
 		expect(w.sent('pipeline_commit').length).toBe(1);
 		expect(at('pipeline_commit')).toBeLessThan(at('pipeline_review_diff'));
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
 	});
 
 	test('during the review: the question is called off and no tests run', async () => {
 		const id = await reviewing();
 		await pipes.stop(id);
 		await tick();
-		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual([asks()[0].args.key]);
+		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual(asks().map((c) => c.args.key));
 		const p = pipe(id);
 		expect(p.waiting).toBe(true);
 		expect(p.step).toBe('review');
@@ -890,7 +912,7 @@ describe('Stop', () => {
 		await pipes.carryOn(id);
 		await tick();
 		expect(w.sent('pipeline_test_run').length).toBe(2);
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
 		expect(pipe(id).reason).toBe('ship');
 	});
 
@@ -950,7 +972,7 @@ describe('a message typed along the way', () => {
 		await endTurn(id, { did: 'Renamed the helper.' });
 		expect(w.sent('pipeline_commit').length).toBe(2);
 		expect(w.sent('pipeline_commit')[1].args.message).toContain('Renamed the helper.');
-		expect(asks().length).toBe(2);
+		expect(asks().length).toBe(READERS * 2);
 		await answerReview([]);
 		expect(w.sent('pipeline_test_run').length).toBe(2);
 		expect(pipe(id).reason).toBe('ship');
@@ -1063,7 +1085,7 @@ describe('cleaning up', () => {
 		const id = await reviewing();
 		await pipes.discard(id);
 		await tick();
-		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual([asks()[0].args.key]);
+		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual(asks().map((c) => c.args.key));
 		expect(pipe(id).step).toBe('done');
 		expect(pipe(id).waiting).toBe(false);
 		expect(w.sent('pipeline_tests')).toEqual([]);
@@ -1192,7 +1214,7 @@ describe('after a restart', () => {
 		await tick();
 		expect(at('pipeline_commit')).toBeGreaterThanOrEqual(0);
 		expect(at('pipeline_commit')).toBeLessThan(at('pipeline_review_diff'));
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
 		await answerReview([]);
 		expect(pipe(id).reason).toBe('ship');
 	});
@@ -1241,7 +1263,7 @@ describe('following the agents\' turns', () => {
 		pipes.init();
 		const id = await reviewing();
 		expect(w.sent('pipeline_commit').length).toBe(1);
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
 		expect(pipe(id).step).toBe('review');
 	});
 });
@@ -1314,7 +1336,7 @@ describe('what the checks leave for the evidence at Ship', () => {
 		void pipes.recheck(id);
 		await tick();
 		expect(w.sent('pipeline_commit').length).toBe(2);
-		expect(asks().length).toBe(2);
+		expect(asks().length).toBe(READERS * 2);
 		expect(pipe(id)).toMatchObject({ step: 'review', waiting: false });
 		await answerReview([]);
 		expect(pipe(id)).toMatchObject({ step: 'ship', waiting: true, reason: 'ship' });
@@ -1326,6 +1348,41 @@ describe('what the checks leave for the evidence at Ship', () => {
 		const id = await reviewing();
 		await pipes.recheck(id);
 		expect(w.sent('pipeline_commit').length).toBe(1);
-		expect(asks().length).toBe(1);
+		expect(asks().length).toBe(READERS);
+	});
+});
+
+describe('how the review went about it', () => {
+	test('is kept for the evidence: its readers, that the findings were checked, and what the check threw out', async () => {
+		const id = await reviewing();
+		const [first] = asks();
+		reply(first, JSON.stringify({ summary: 'Two things.', findings: [{ file: 'src/queue.ts', line: 3, severity: 'nit', title: 'Name could be clearer', detail: '' }, { file: 'src/queue.ts', line: 9, severity: 'bug', title: 'Wraps one too far', detail: '' }] }));
+		for (const ask of asks().filter((c) => tagged(c, /^\[review-(state|reach)\]/))) {
+			reply(ask, JSON.stringify({ summary: '', findings: [] }));
+		}
+		await tick();
+		const check = asks().find((c) => tagged(c, /^\[review-verify\]/))!;
+		expect(prompt(check)).toContain(TASK);
+		reply(check, JSON.stringify({ summary: 'Only a nit holds.', verdicts: [{ n: 1, verdict: 'wrong', why: 'The index is reduced two lines down.' }, { n: 2, verdict: 'real' }] }));
+		await tick();
+		const p = pipe(id);
+		expect(p.findings.map((f) => f.title)).toEqual(['Name could be clearer']);
+		expect(p.checked?.review).toEqual({ read: ['The change itself', 'State and timing', 'Callers and ways around'], silent: [], checked: true, dropped: 1, learned: 0 });
+		// The bug the check threw out holds nothing up.
+		expect(p.steps.review.state).toBe('done');
+		expect(p.steps.review.summary).toContain('Only a nit holds.');
+	});
+
+	test('one reader failing does not stop the task: the others count, and Ship says a part of the review is missing', async () => {
+		const id = await reviewing();
+		const state = asks().find((c) => prompt(c).startsWith('[review-state]'))!;
+		answered.add(state.args.key);
+		w.emit('agent-done', { key: state.args.key, ok: false, error: 'rate limited' });
+		await answerReview([]);
+		const p = pipe(id);
+		expect(p.waiting).toBe(true);
+		expect(p.reason).toBe('ship');
+		expect(p.checked?.review).toMatchObject({ read: ['The change itself', 'Callers and ways around'], silent: ['State and timing'] });
+		expect(p.note).toBe('The checks that ran pass, but 1 thing nothing checked (see Ship). Merge it or open a pull request.');
 	});
 });

@@ -2,6 +2,8 @@ import { MelodicComponent } from '@melodicdev/core/components';
 import { Service } from '@melodicdev/core/injection';
 import { html, css } from '@melodicdev/core/template';
 import { AgentsStore, nameOf, scopeOf, summary, type AgentItem, type AgentSession, type WorkCheck } from '../../services/agents.store';
+import { ReviewMemoryStore } from '../../services/review-memory.store';
+import { looksLikeFeedback } from '../../shared/review';
 import { wordCount } from '../../shared/brief';
 import { allLinks, lastLinks, linkLabel } from '../../shared/links';
 import { AiFeaturesStore } from '../../services/ai-features.store';
@@ -203,6 +205,73 @@ function checkDetail(self: AgentSessionComponent, s: AgentSession) {
 	`;
 }
 
+const REVIEW_SOURCE = "Claude's review of everything this task changed since it started: several readers, each with one part of it, and a check of what they raised";
+
+/**
+ * What the review made of the task's work, beside the language servers' pill: how many findings, or
+ * that it is reading. Opens the detail under the line.
+ */
+function reviewPill(self: AgentSessionComponent, s: AgentSession) {
+	const review = s.workReview;
+	if (!review || s.kind !== 'task') {
+		return '';
+	}
+	if (review.state === 'reading') {
+		return html`<span class="pill checking" title=${REVIEW_SOURCE}><span class="eq" aria-hidden="true"><b></b><b></b><b></b></span>Reviewing…</span>`;
+	}
+	const open = self.reviewOpen === s.id;
+	const serious = review.findings.filter((f) => f.severity !== 'nit').length;
+	const words = review.state === 'failed' ? 'Not reviewed' : serious ? count(serious, 'review finding') : review.findings.length ? count(review.findings.length, 'nit') : 'Reviewed: nothing found';
+	return html`
+		<button class="pill ${review.state === 'failed' || serious ? 'bad' : 'ok'}" title=${`${REVIEW_SOURCE}. Click to ${open ? 'fold it away' : 'see it'}.`} aria-expanded=${open ? 'true' : 'false'} @click=${() => (self.reviewOpen = open ? null : s.id)}>
+			<ml-icon icon=${review.state === 'failed' || serious ? 'warning' : 'check-circle'} size="sm"></ml-icon>${words}<ml-icon icon=${open ? 'caret-down' : 'caret-right'} size="xs"></ml-icon>
+		</button>
+	`;
+}
+
+/** The review's detail: its verdict, what it left unread, the findings and what to do with them. Claude's words: text bindings only. */
+function reviewDetail(self: AgentSessionComponent, s: AgentSession) {
+	const review = s.workReview;
+	if (!review || s.kind !== 'task' || review.state === 'reading' || self.reviewOpen !== s.id) {
+		return '';
+	}
+	const running = s.status === 'running';
+	const again = html`<ml-button variant="outline" size="sm" ?disabled=${running} title="Read the work again, as it is now" @ml:click=${() => void self.agents.reviewWork(s.id, true)}>Review again</ml-button>`;
+	const missed = html`<ml-button variant="ghost" size="sm" title="A problem in this work that the review did not find: the review learns from it" @ml:click=${() => self.reportMiss(s, '')}>Something got past it…</ml-button>`;
+	if (review.state === 'failed') {
+		return html`<div class="check bad"><div class="line"><span class="grow">The review did not finish: ${review.error}</span>${again}</div></div>`;
+	}
+	// What the review did not cover is said as plainly as what it found.
+	const gaps = [
+		review.silent.length ? `${review.silent.length === 1 ? `The reader for "${review.silent[0]}"` : `${review.silent.length} of its readers`} gave no answer.` : '',
+		review.checked ? '' : 'Its findings were not checked against the code: that step failed.',
+		review.truncated ? 'The diff was too long to send whole, so large files were only partly read.' : '',
+	].filter(Boolean);
+	const found = review.findings;
+	const worth = found.filter((f) => f.severity !== 'nit').length || found.length;
+	return html`
+		<div class="check ${found.some((f) => f.severity !== 'nit') ? 'bad' : 'ok'}">
+			<div class="line">
+				<span class="grow" title=${REVIEW_SOURCE}>${found.length ? html`<b>${count(found.length, 'finding')}</b>. ` : ''}${review.summary || (found.length ? '' : 'Nothing found.')}${review.cost >= 0.005 ? ` · $${review.cost.toFixed(2)}` : ''}</span>
+				${found.length
+					? html`<ml-button variant="primary" size="sm" ?disabled=${running || review.sent} title="Sends these to the agent as its next turn" @ml:click=${() => self.agents.fixReview(s.id)}>${review.sent ? 'Sent to Claude' : `Ask Claude to fix ${worth === 1 ? 'it' : 'them'}`}</ml-button>`
+					: ''}
+				${again}${missed}
+			</div>
+			${gaps.map((g) => html`<div class="gap"><ml-icon icon="warning" size="xs"></ml-icon>${g}</div>`)}
+			${found.length
+				? html`
+					<ul>
+						${found.map(
+							(f) => html`<li><button title="Open in the Files tab of this agent's checkout" @click=${() => self.agents.openPlace(s, f.file, f.line ?? 1)}>${f.file}${f.line !== null ? `:${f.line}` : ''}</button><i>${f.severity}${f.lesson ? ' · learned check' : ''}</i><span class="said" title=${f.detail}>${f.title}</span></li>`
+						)}
+					</ul>
+				`
+				: ''}
+		</div>
+	`;
+}
+
 /** Every web address written in the session, at the end of the line under the title: a pill with their count, which opens the list under the line. */
 function linksPill(self: AgentSessionComponent, s: AgentSession) {
 	const found = allLinks(s.items).length;
@@ -298,7 +367,11 @@ function itemView(self: AgentSessionComponent, s: AgentSession, item: AgentItem,
 	if (item.kind === 'text') {
 		return item.text.trim() ? html`<div class="msg text">${richText(item.text, links, self.follow)}</div>` : '';
 	}
-	return html`<div class="msg ${item.kind}">${item.text}${item.images?.length ? html`<div class="shots">${item.images.map((name) => sentShot(self, s.id, name))}</div>` : ''}</div>`;
+	// A problem someone else found, passed on to the agent: the review can learn from it, on a click.
+	const teach = item.kind === 'user' && s.kind === 'task' && looksLikeFeedback(item.text);
+	return html`<div class="msg ${item.kind}">${item.text}${item.images?.length ? html`<div class="shots">${item.images.map((name) => sentShot(self, s.id, name))}</div>` : ''}${teach
+		? html`<button class="teach" title="If this is a problem the review should have found, it can learn to: it reviews that commit again and writes itself a check" @click=${() => self.reportMiss(s, item.text)}><ml-icon icon="graduation-cap" size="sm"></ml-icon>Teach the review this</button>`
+		: ''}</div>`;
 }
 
 /**
@@ -430,10 +503,12 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 					${times.line ? html`<span class="times" title=${times.full}><ml-icon icon="clock" size="sm"></ml-icon>${times.line}</span>` : ''}
 				</div>
 				${linksPill(self, s)}
+				${reviewPill(self, s)}
 				${checkPill(self, s)}
 			</div>
 			${mergeDialog(self, s, tree?.changes ?? 0)}
 			${linksDetail(self, s)}
+			${reviewDetail(self, s)}
 			${checkDetail(self, s)}
 			${s.pipeline ? html`<ms-pipeline .sessionId=${s.id} @merge=${() => self.openMerge(s)} @pr=${() => void self.openPr(s)}></ms-pipeline>` : briefBlock(self, s)}
 
@@ -741,6 +816,37 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			border-radius: 10px;
 			background: var(--ml-color-primary-subtle);
 		}
+		/* Under a message that passes on what someone else found. */
+		.teach {
+			all: unset;
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			margin-top: 8px;
+			padding-top: 6px;
+			border-top: 1px solid var(--ml-color-border);
+			font-size: 12px;
+			color: var(--ml-color-text-secondary);
+			cursor: pointer;
+		}
+		.teach:hover {
+			color: var(--ml-color-text);
+		}
+		.teach:focus-visible {
+			outline: 2px solid var(--ml-color-primary);
+			outline-offset: 2px;
+		}
+		.check .gap {
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			color: var(--ml-color-warning);
+		}
+		.check li i {
+			flex: none;
+			font-style: normal;
+			color: var(--ml-color-text-muted);
+		}
 		.msg.error {
 			padding: 8px 12px;
 			border-radius: 8px;
@@ -998,8 +1104,15 @@ export class AgentSessionComponent {
 	@Service(HostStore) readonly host!: HostStore;
 	@Service(PipelineStore) readonly pipelines!: PipelineStore;
 	@Service(LspService) readonly lsp!: LspService;
+	@Service(ReviewMemoryStore) private readonly _reviewMemory!: ReviewMemoryStore;
 	@Service(DialogService) private readonly _dialogs!: DialogService;
 	elementRef!: HTMLElement;
+
+	/** Write down a problem in this task's work that the review did not find (`text`: what was found, when a message says it). */
+	reportMiss(s: AgentSession, text: string): void {
+		const repo = this.repos.app()?.repos.find((r) => r.id === s.repoId);
+		this._reviewMemory.report({ repoId: s.repoId, repo: repo?.name ?? '', branch: s.branch ?? '', text, tree: s.isolated && s.base ? { cwd: s.cwd, base: s.base } : null });
+	}
 
 	draft = '';
 	/** The sent image shown large, as `session/name`. */
@@ -1008,6 +1121,8 @@ export class AgentSessionComponent {
 	checkOpen: string | null = null;
 	/** The session whose list of links is unfolded under its status line. */
 	linksOpen: string | null = null;
+	/** The session whose review is unfolded under its status line. */
+	reviewOpen: string | null = null;
 	/** Merge dialog: the branch picked (or NEW_BRANCH), and the new branch's name and starting point. */
 	into = '';
 	newName = '';

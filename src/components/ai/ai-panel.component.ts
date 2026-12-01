@@ -2,6 +2,9 @@ import { MelodicComponent } from '@melodicdev/core/components';
 import { Service } from '@melodicdev/core/injection';
 import { ToastService } from '@melodicdev/components/toast';
 import { AiFeaturesStore } from '../../services/ai-features.store';
+import { RepoStore } from '../../services/repo.store';
+import { ReviewMemoryStore } from '../../services/review-memory.store';
+import { samePath } from '../../services/agent-paths';
 import { aiPanelTemplate } from './ai-panel.template';
 import { aiPanelStyles } from './ai-panel.styles';
 
@@ -31,7 +34,20 @@ function savedWidth(): number {
 export class AiPanelComponent {
 	@Service(AiFeaturesStore) readonly ai!: AiFeaturesStore;
 	@Service(ToastService) private readonly _toast!: ToastService;
+	@Service(RepoStore) private readonly _repos!: RepoStore;
+	@Service(ReviewMemoryStore) private readonly _memory!: ReviewMemoryStore;
 	elementRef!: HTMLElement;
+
+	/** A problem in what was reviewed that the review did not find. In an agent's worktree its work is everything since it started. */
+	reportMiss(): void {
+		const repo = this._repos.repo();
+		if (!repo) {
+			return;
+		}
+		const agent = this.ai.fixSession();
+		const tree = agent?.base && repo.worktree && samePath(agent.cwd, repo.worktree) ? { cwd: agent.cwd, base: agent.base } : null;
+		this._memory.report({ repoId: repo.id, repo: repo.name, branch: this._repos.status()?.branch ?? '', text: '', tree });
+	}
 
 	width = savedWidth();
 	private _resize: { startX: number; startW: number } | null = null;

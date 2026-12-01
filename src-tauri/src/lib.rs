@@ -20,6 +20,7 @@ mod paths;
 mod pipeline;
 mod proc;
 mod recent;
+mod review;
 mod run;
 mod scan;
 mod sessions;
@@ -77,6 +78,7 @@ pub fn run() {
                 _ => app.path().app_data_dir()?,
             };
             app.manage(history::History::at(data_dir.join("agent-sessions")));
+            app.manage(review::Memory::at(data_dir.join("review-memory.json")));
             app.manage(lsp::Lsp::default());
             dev::start(app.handle());
             app.manage(terminal::Terminals::default());
@@ -189,6 +191,10 @@ pub fn run() {
             pipeline::pipeline_commit,
             pipeline::pipeline_review_diff,
             pipeline::pipeline_clean,
+            review::review_memory_load,
+            review::review_memory_save,
+            review::review_replay_open,
+            review::review_replay_close,
             investigate::replay_read,
             sessions::claude_sessions,
             lsp::lsp_servers,

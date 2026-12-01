@@ -14,6 +14,7 @@ import { TerminalStore } from '../services/terminal.store';
 import { AiFeaturesStore } from '../services/ai-features.store';
 import { HostStore } from '../services/host.store';
 import { RunStore } from '../services/run.store';
+import { ReviewMemoryStore } from '../services/review-memory.store';
 
 const backend = (): BackendService => Injector.get(BackendService);
 
@@ -55,6 +56,9 @@ function q(path: string): Element | null {
 	},
 	get aiFeatures() {
 		return Injector.get(AiFeaturesStore);
+	},
+	get reviewMemory() {
+		return Injector.get(ReviewMemoryStore);
 	},
 	get host() {
 		return Injector.get(HostStore);

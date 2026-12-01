@@ -78,6 +78,9 @@ export async function world(): Promise<World> {
 	forgetElements();
 	vi.resetModules();
 	localStorage.clear();
+	// Reviewing an agent's work when its turn ends is several questions to Claude, which would sit in every
+	// test of a turn ending. A test of that review turns it on (`AgentsStore.setReviews`).
+	localStorage.setItem('studio.agents.review', 'off');
 	sessionStorage.clear();
 	document.body.replaceChildren();
 

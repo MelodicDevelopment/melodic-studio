@@ -453,3 +453,39 @@ describe('its width', () => {
 		expect(el.style.width).toBe('640px');
 	});
 });
+
+describe('how a review went about it', () => {
+	const pass = (id: 'diff' | 'state' | 'reach', ok = true, raised = 0, kept = 0) => ({ id, ok, raised, kept, error: ok ? '' : 'rate limited' });
+
+	test('is said under the findings: how many ways it was read, that the findings were checked, what was thrown out', async () => {
+		const el = await panel(null, review({ how: { passes: [pass('diff', true, 3, 3), pass('state'), pass('reach', true, 2, 0)], checked: true, dropped: 2 } }));
+		expect(read(el)).toContain('Read 3 ways, and every finding checked against the code (2 thrown out).');
+	});
+
+	test('each finding says who raised it, whether the check confirmed it, and when a learned check led to it', async () => {
+		const el = await panel(null, review({ findings: [{ ...BUG, by: ['diff', 'reach'], checked: true }, { ...RISK, by: ['state'], checked: false, lesson: 'l1' }, NIT], how: { passes: [pass('diff'), pass('state'), pass('reach')], checked: true, dropped: 0 } }));
+		expect(read(finding(el, BUG))).toContain('Line 17 · 2 readers · checked in the code');
+		expect(read(finding(el, RISK))).toContain('Line 21 · State and timing · not confirmed · from a learned check');
+		expect(read(finding(el, NIT))).toContain('Whole file');
+	});
+
+	test('a reader that gave no answer and a check that failed are said as plainly as the findings', async () => {
+		const el = await panel(null, review({ how: { passes: [pass('diff'), pass('state', false), pass('reach')], checked: false, dropped: 0 } }));
+		const shown = read(el);
+		expect(shown).toContain('Read 2 ways.');
+		expect(shown).toContain('The reader for "State and timing" gave no answer, so that part of the review is missing. Review again to have it.');
+		expect(shown).toContain('The findings were not checked against the code: that step failed. They are as first raised.');
+	});
+
+	test('a review from before reviews had readers says nothing about them', async () => {
+		expect(read(await panel(null, review()))).not.toMatch(/Read \d ways|Read once/);
+	});
+
+	test('"Something got past it" opens the box that teaches the review, for the checkout on screen', async () => {
+		const { ReviewMemoryStore } = await import('../../services/review-memory.store');
+		const memory = w.get(ReviewMemoryStore);
+		const el = await panel(null, review());
+		await press(button(el, 'Something got past it…'));
+		expect(memory.draft()).toMatchObject({ repoId: REPO, text: '', tree: null });
+	});
+});

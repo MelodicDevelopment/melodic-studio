@@ -177,3 +177,37 @@ test('test files are known by where they are or what they are called', () => {
 		assert.equal(isTestFile(path), false, path);
 	}
 });
+
+// ---- how the review went about it ---------------------------------------------------------------------
+
+const how = (over: Partial<NonNullable<NonNullable<Pipeline['checked']>['review']>> = {}) => ({ read: ['The change itself', 'State and timing', 'Callers and ways around'], silent: [], checked: true, dropped: 0, learned: 0, ...over });
+const reviewedHow = (review: ReturnType<typeof how>, over: Partial<Pipeline> = {}): Pipeline => {
+	const p = shipped('bug', over);
+	return { ...p, checked: { ...p.checked!, review } };
+};
+
+test('how the review went about it is part of what it says: read three ways, findings checked', () => {
+	const clean3 = proofOf(reviewedHow(how()), 'review');
+	assert.equal(clean3.says, 'Read 3 ways: no findings.');
+	assert.equal(clean3.lines.at(-1)!.text, 'Read 3 ways: The change itself, State and timing, Callers and ways around.');
+	const dropped = proofOf(reviewedHow(how({ dropped: 2 })), 'review');
+	assert.equal(dropped.says, 'Read 3 ways, findings checked against the code (2 were thrown out): no findings.');
+	// A task reviewed before reviews had readers says what it always said.
+	assert.equal(proofOf(shipped(), 'review').says, 'Read by Claude: no findings.');
+});
+
+test('a reader that gave no answer, or findings nobody checked, are gaps: the verdict is not "every check passed"', () => {
+	const silent = evidenceOf({ pipeline: reviewedHow(how({ read: ['The change itself', 'Callers and ways around'], silent: ['State and timing'] })), check: clean, checksOn: true });
+	assert.deepEqual(silent.gaps, ['The review was not complete: the reader for "State and timing" gave no answer.']);
+	assert.notEqual(silent.headline, 'Every check passed');
+	const two = evidenceOf({ pipeline: reviewedHow(how({ read: ['The change itself'], silent: ['State and timing', 'Callers and ways around'] })), check: clean, checksOn: true });
+	assert.deepEqual(two.gaps, ['The review was not complete: 2 of its readers gave no answer.']);
+	assert.equal(two.proofs.find((x) => x.id === 'review')!.says, 'Read once: no findings.');
+	const unchecked = evidenceOf({ pipeline: reviewedHow(how({ checked: false }), { findings: [finding('risk')] }), check: clean, checksOn: true });
+	assert.match(unchecked.gaps[0], /findings were not checked against the code/);
+});
+
+test('a finding that came from a check the review learned says so', () => {
+	const proof = proofOf(reviewedHow(how({ learned: 1 }), { findings: [{ ...finding('risk'), lesson: 'l1' }] }), 'review');
+	assert.equal(proof.lines[0].text, 'risk · Wraps one too far · found by a check learned from an earlier miss');
+});

@@ -122,16 +122,28 @@ function review(p: Pipeline, gaps: string[]): Proof {
 	if (p.checked?.truncated) {
 		gaps.push('The review read only part of the change: the diff was too large to send whole.');
 	}
+	// How it was read: by how many readers, and whether what they raised was checked against the code.
+	const how = p.checked?.review;
+	if (how?.silent.length) {
+		gaps.push(`The review was not complete: ${how.silent.length === 1 ? `the reader for "${how.silent[0]}" gave no answer` : `${how.silent.length} of its readers gave no answer`}.`);
+	}
+	if (how && !how.checked) {
+		gaps.push('The review\'s findings were not checked against the code: that step failed, so they are as first raised.');
+	}
+	const by = how ? `Read ${how.read.length === 1 ? 'once' : `${how.read.length} ways`}${how.checked && (p.findings.length || how.dropped) ? `, findings checked against the code${how.dropped ? ` (${n(how.dropped, 'was', 'were')} thrown out)` : ''}` : ''}` : 'Read by Claude';
 	const count = (severity: string): number => p.findings.filter((f) => f.severity === severity).length;
 	const [bugs, risks, nits] = [count('bug'), count('risk'), count('nit')];
-	const lines: ProofLine[] = p.findings.map((f) => ({ text: `${f.severity} · ${f.title}`, detail: f.detail || undefined, place: f.file ? { path: f.file, line: f.line ?? 1 } : undefined }));
+	const lines: ProofLine[] = p.findings.map((f) => ({ text: `${f.severity} · ${f.title}${f.lesson ? ' · found by a check learned from an earlier miss' : ''}`, detail: f.detail || undefined, place: f.file ? { path: f.file, line: f.line ?? 1 } : undefined }));
+	if (how) {
+		lines.push({ text: `${by}: ${how.read.join(', ')}.` });
+	}
 	if (bugs) {
 		return { id: 'review', mark: 'bad', title, says: `${n(bugs, 'bug')} found${risks ? `, and ${n(risks, 'risk')}` : ''}.`, lines };
 	}
 	if (risks) {
 		return { id: 'review', mark: 'warn', title, says: `No bugs. ${n(risks, 'risk')} left for you to judge${nits ? `, and ${n(nits, 'nit')}` : ''}.`, lines };
 	}
-	return { id: 'review', mark: 'ok', title, says: nits ? `No bugs or risks. ${n(nits, 'nit')}.` : 'Read by Claude: no findings.', lines };
+	return { id: 'review', mark: 'ok', title, says: nits ? `No bugs or risks. ${n(nits, 'nit')}.` : `${by}: no findings.`, lines };
 }
 
 function types(input: EvidenceInput, gaps: string[]): Proof | null {

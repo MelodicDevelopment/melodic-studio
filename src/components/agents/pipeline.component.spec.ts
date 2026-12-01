@@ -248,13 +248,13 @@ describe('the track', () => {
 });
 
 describe('who does a step', () => {
-	test('Claude’s steps name their model: Sonnet, and Haiku for the review', async () => {
+	test('Claude’s steps name their model: Sonnet, for the review too', async () => {
 		const el = await track(task(at('code'), { status: 'running' }));
 		const model = (): string => find<HTMLSelectElement>(detail(el), 'select')!.value;
 		expect(read(detail(el))).toContain('commits and pushes to its branch');
 		expect(model()).toBe('sonnet');
 		await press(pad(el, 'Review'));
-		expect(model()).toBe('haiku');
+		expect(model()).toBe('sonnet');
 		expect(read(detail(el))).toContain('read-only');
 		await press(pad(el, 'Plan'));
 		expect(model()).toBe('sonnet');

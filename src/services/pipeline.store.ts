@@ -15,11 +15,12 @@ import { Injectable, Injector } from '@melodicdev/core/injection';
 import { signal } from '@melodicdev/core/signals';
 import { ToastService } from '@melodicdev/components/toast';
 import { AgentsStore, nameOf, type AgentSession } from './agents.store';
-import { AiService, type Ask } from './ai.service';
 import { BackendService, asAppError, type RunTarget } from './backend.service';
 import { RepoStore } from './repo.store';
-import { PLAN_TOOLS, REVIEW_TOOLS, parseReview, pipelineCodePrompt, pipelineFixPrompt, pipelinePlanPrompt, pipelineReviewNote, reviewPrompt } from './ai-prompts';
-import { afterChecks, blocking, worthFixing, combineTests, commitMessage, kindOf, modelFor, newPipeline, roundOf, withStep, type Checked, type ClaudeStep, type Pipeline, type StepName, type WaitReason, type WorkKind } from '../shared/pipeline';
+import { PLAN_TOOLS, pipelineCodePrompt, pipelineFixPrompt, pipelinePlanPrompt, pipelineReviewNote } from './ai-prompts';
+import { ReviewService, UnreadableReview, silentPasses } from './review.service';
+import { passName } from '../shared/review';
+import { afterChecks, blocking, worthFixing, combineTests, commitMessage, kindOf, modelFor, newPipeline, roundOf, withStep, type Checked, type ClaudeStep, type Pipeline, type ReviewHow, type StepName, type WaitReason, type WorkKind } from '../shared/pipeline';
 import { shipNote } from '../shared/evidence';
 import type { Attachment } from './agent-images';
 import { samePath } from './agent-paths';
@@ -41,7 +42,7 @@ const LOOK_EVERY_MS = 5000;
 export class PipelineStore {
 	private _hooked = false;
 	/** Studio's own steps in progress, by session: the review question or the test run, so Stop can end it. */
-	private readonly _asks = new Map<string, Ask>();
+	private readonly _asks = new Map<string, { cancel(): void }>();
 	private readonly _testing = new Set<string>();
 	/**
 	 * How many times Stop or Discard was pressed for a session while no turn of Claude's was going. A step of
@@ -332,23 +333,20 @@ export class PipelineStore {
 				return this.test(id);
 			}
 			const note = pipelineReviewNote(s.task || s.title, p.kind);
-			const ask = Injector.get(AiService).ask({
-				prompt: reviewPrompt({ scope: 'work', agent: true, branch: s.branch ?? '', against: range.against, commits: range.commits, files: range.files, diff: text, truncated: range.truncated }) + note,
-				tools: REVIEW_TOOLS,
+			const ask = Injector.get(ReviewService).run({
+				input: { scope: 'work', agent: true, branch: s.branch ?? '', against: range.against, commits: range.commits, files: range.files, diff: text, truncated: range.truncated },
+				repoId: s.repoId,
+				note,
 				model: modelFor(p, 'review'),
 				where: { repoId: s.repoId, cwd: s.cwd },
 				onCost: (usd) => this.patch(id, (x) => withStep(x, 'review', { cost: x.steps.review.cost + usd })),
 			});
 			this._asks.set(id, ask);
-			const answer = await ask.result.finally(() => this._asks.delete(id));
-			const review = parseReview(answer, range.files.map((f) => f.path));
-			if (!review) {
-				this.wait(id, 'The review answered in a form Studio could not read. Carry on to review again.', 'review');
-				return;
-			}
+			const review = await ask.result.finally(() => this._asks.delete(id));
+			const how: ReviewHow = { read: review.passes.filter((x) => x.ok).map((x) => passName(x.id)), silent: silentPasses(review.passes), checked: review.checked, dropped: review.dropped, learned: review.findings.filter((f) => f.lesson).length };
 			const holding = blocking(review.findings, p.fixes);
 			this.patch(id, (x) =>
-				withStep({ ...x, findings: review.findings }, 'review', {
+				withStep({ ...x, findings: review.findings, checked: x.checked ? { ...x.checked, review: how } : x.checked }, 'review', {
 					state: holding.length ? 'warn' : 'done',
 					summary: holding.length ? `${holding.length} ${holding.length === 1 ? 'finding' : 'findings'} for Fix. ${review.summary}` : review.findings.length ? `${review.findings.length} to look at when you ship; none hold it up. ${review.summary}` : review.summary || 'No findings.',
 					lines: review.findings.map((f) => `${f.file}${f.line !== null ? `:${f.line}` : ''} · ${f.severity} · ${f.title}`),
@@ -357,6 +355,10 @@ export class PipelineStore {
 		} catch (e) {
 			if (halts !== this.halts(id) || this.session(id)?.pipeline?.waiting) {
 				return; // stopped meanwhile
+			}
+			if (e instanceof UnreadableReview) {
+				this.wait(id, 'The review answered in a form Studio could not read. Carry on to review again.', 'review');
+				return;
 			}
 			this.wait(id, `The review did not finish: ${asAppError(e).message.slice(0, 200)}`, 'review');
 			return;

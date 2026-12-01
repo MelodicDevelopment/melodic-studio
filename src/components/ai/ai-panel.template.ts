@@ -4,6 +4,8 @@ import type { ExplainState, ReviewState } from '../../services/ai-features.store
 import type { Finding, Severity } from '../../services/ai-prompts';
 import { dirName, fileName, plural } from '../../shared/format';
 import { describeReview } from '../../shared/review-offers';
+import { passName } from '../../shared/review';
+import { silentPasses } from '../../services/review.service';
 import { renderMarkdown } from './markdown';
 
 const SEVERITY_LABEL: Record<Severity, string> = { bug: 'Bug', risk: 'Risk', nit: 'Nit' };
@@ -51,6 +53,31 @@ function fixButton(self: AiPanelComponent, list: Finding[], size: 'xs' | 'sm') {
 	`;
 }
 
+/** Who raised a finding and how sure it is, after its line: " · 2 readers · checked". */
+function foundBy(f: Finding): string {
+	const parts = [
+		f.by && f.by.length > 1 ? `${f.by.length} readers` : f.by?.length ? passName(f.by[0]) : '',
+		f.checked === true ? 'checked in the code' : f.checked === false ? 'not confirmed' : '',
+		f.lesson ? 'from a learned check' : '',
+	].filter(Boolean);
+	return parts.length ? ` · ${parts.join(' · ')}` : '';
+}
+
+/** How the review went about it, under the findings: what was not covered is said as plainly as what was. */
+function how(rv: ReviewState) {
+	const h = rv.how;
+	if (!h) {
+		return '';
+	}
+	const silent = silentPasses(h.passes);
+	const read = h.passes.length - silent.length;
+	return html`
+		<div class="how">Read ${read === 1 ? 'once' : `${read} ways`}${h.checked ? (rv.findings.length || h.dropped ? `, and every finding checked against the code${h.dropped ? ` (${h.dropped} thrown out)` : ''}` : '') : ''}.</div>
+		${silent.length ? html`<div class="notice">${silent.length === 1 ? `The reader for "${silent[0]}"` : `${silent.length} of its readers`} gave no answer, so that part of the review is missing. Review again to have it.</div>` : ''}
+		${h.checked ? '' : html`<div class="notice">The findings were not checked against the code: that step failed. They are as first raised.</div>`}
+	`;
+}
+
 function findingRow(self: AiPanelComponent, f: Finding) {
 	const view = self.ai.reviewView();
 	const open = !!view && view.path === f.file && view.line === f.line;
@@ -59,7 +86,7 @@ function findingRow(self: AiPanelComponent, f: Finding) {
 			<div class="ft"><span class="sev">${SEVERITY_LABEL[f.severity]}</span><span class="title">${f.title}</span></div>
 			${f.detail ? html`<div class="fd">${renderMarkdown(f.detail)}</div>` : ''}
 			<div class="fl">
-				<span>${f.line !== null ? `Line ${f.line}` : 'Whole file'}</span>
+				<span>${f.line !== null ? `Line ${f.line}` : 'Whole file'}${foundBy(f)}</span>
 				${fixButton(self, [f], 'xs')}
 			</div>
 		</div>
@@ -112,7 +139,9 @@ function reviewBody(self: AiPanelComponent, rv: ReviewState) {
 					${rv.progress ? html`<div class="progress">${rv.progress}</div>` : ''}
 				`
 				: ''}
-			${rv.state === 'done' ? findings(self, rv) : ''}
+			${rv.state === 'done'
+				? html`${findings(self, rv)}${how(rv)}<button class="missed" title="A problem in these changes that the review did not find: tell it, and it learns from it" @click=${() => self.reportMiss()}>Something got past it…</button>`
+				: ''}
 			${rv.state === 'stopped' ? html`<div class="notice">The review was stopped. Nothing was reported.</div>` : ''}
 			${rv.state === 'error' ? html`<div class="notice error">${rv.error}</div>${rv.raw ? html`<div class="raw">${renderMarkdown(rv.raw)}</div>` : ''}` : ''}
 			${rv.state === 'done' && range?.truncated ? html`<div class="notice">Some of the diff was too long to send whole, so large files were only partly reviewed.</div>` : ''}

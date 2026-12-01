@@ -798,6 +798,12 @@ export class BackendService {
 	/** What a task's review covers: its worktree since `base`. */
 	pipelineReviewDiff(id: string, cwd: string, base: string | null) { return this.call<ReviewDiff>('pipeline_review_diff', { id, cwd, base }); }
 	aiReviewDiff(id: string, scope: ReviewScope, base: string | null = null) { return this.call<ReviewDiff>('ai_review_diff', { id, scope, base }); }
+	/** What the review has learned (`shared/review.ts`), as it was last saved; null when nothing was. */
+	reviewMemoryLoad() { return this.call<string | null>('review_memory_load'); }
+	reviewMemorySave(text: string) { return this.call<void>('review_memory_save', { text }); }
+	/** Check a commit out in a folder of the review's own, to run a review again on what was reviewed then. Answers the folder. */
+	reviewReplayOpen(id: string, commit: string) { return this.call<string>('review_replay_open', { id, commit }); }
+	reviewReplayClose(id: string, path: string) { return this.call<void>('review_replay_close', { id, path }); }
 	aiRangeFileDiff(id: string, base: string, head: string, path: string) { return this.call<DiffResult>('ai_range_file_diff', { id, base, head, path }); }
 	aiConflictFile(id: string, path: string) { return this.call<ConflictFile>('ai_conflict_file', { id, path }); }
 	/** The diff from the file as it is to `text`; nothing is written. */
@@ -962,6 +968,8 @@ function demoCommit(n: number, summary: string, minutesAgo: number, extra: Parti
 	};
 }
 
+const DEMO_REVIEW_KEY = 'studio.review.memory';
+
 /**
  * What the demo "AI" says to a one-shot question. Each AI feature tags its prompt with a
  * first line like `[commit-message]`; add a case here so the browser preview shows something real.
@@ -1007,6 +1015,40 @@ function demoAnswer(prompt: string): string {
 					{ file: 'src/player/repeat.ts', line: 6, severity: 'nit', title: 'An unknown mode silently becomes "off"', detail: 'indexOf returns -1 for a value outside ORDER, which wraps to the first entry. Fine for typed callers, surprising for a value read from storage.' },
 				],
 			});
+		// The other two readers of a review: one repeats the first reader's bug in its own words, one adds a finding of its own.
+		case 'review-state': {
+			// With a learned check in its instructions it finds what the check is about, and says which check led to it.
+			const label = /^(L\d+)\. /m.exec(prompt.split("Checks this team's reviews have missed before")[1] ?? '')?.[1];
+			return JSON.stringify({
+				summary: label ? 'One thing is left pending.' : 'Nothing is left pending by this change.',
+				findings: label ? [{ file: 'src/player/queue.ts', line: 40, severity: 'bug', title: 'Nothing stops the pending wrap when the queue is cleared', detail: 'clear() in src/player/queue.ts:40 empties the queue while a wrap is pending, and the wrap then reads a track that is gone. Cancel it in clear().', lesson: label }] : [],
+			});
+		}
+		case 'review-reach':
+			return JSON.stringify({
+				summary: 'One caller relies on what next() used to do.',
+				findings: [
+					{ file: 'src/player/queue.ts', line: 17, severity: 'bug', title: 'previous() after the end of the queue now skips a track', detail: 'previous() in src/player/queue.ts:31 assumes next() moved the cursor past the last track. It no longer does, so going back from the end lands one track too far.' },
+					{ file: 'src/player/queue.ts', line: 12, severity: 'risk', title: 'The length getter counts removed tracks', detail: 'Thrown out in the preview: the check finds that removed tracks are spliced out before length is read.' },
+				],
+			});
+		case 'review-verify': {
+			// It pairs up what repeats an earlier finding at the same place and throws out the one planted above.
+			const rows = [...prompt.matchAll(/^(\d+)\. \[\w+\] (\S+) (.*)$/gm)].map((m) => ({ n: Number(m[1]), at: m[2], title: m[3] }));
+			const verdicts = rows.map((r) => {
+				const first = rows.find((o) => o.at === r.at);
+				if (r.title.startsWith('The length getter')) {
+					return { n: r.n, verdict: 'wrong', why: 'remove() splices the track out before anything reads length.' };
+				}
+				return first && first.n !== r.n ? { n: r.n, verdict: 'same', as: first.n } : { n: r.n, verdict: 'real', why: 'Followed it in the code: it happens as described.' };
+			});
+			return JSON.stringify({ summary: 'The wrap-around works, but next() changed what happens at the end of the queue in a way callers may not expect.', verdicts });
+		}
+		case 'review-learn':
+			return JSON.stringify({ real: true, why: 'No reader followed the state the change leaves pending into the handlers that act meanwhile.', pass: 'state', check: 'When a change starts something that finishes later (a timer, a pending navigation, a request), list every handler and every template binding that changes the same state, and check that each one cancels or accounts for what is pending.', covers: null });
+		case 'review-match':
+			// Found once the review has a learned check to make: only then is the pending wrap among its findings.
+			return JSON.stringify(/pending wrap/.test(prompt.split("The review's findings:")[1] ?? '') ? { caught: true, finding: 1 } : { caught: false, finding: null });
 		case 'resolve-conflict':
 			return [
 				'<resolution conflict="1">',
@@ -1559,6 +1601,16 @@ class DemoBackend {
 			}
 			case 'pipeline_review_diff':
 				return this.call('ai_review_diff', { id: args.id, scope: 'work', base: args.base });
+			// The preview has no data folder: what the review learned stays in the browser's storage.
+			case 'review_memory_load':
+				return localStorage.getItem(DEMO_REVIEW_KEY);
+			case 'review_memory_save':
+				localStorage.setItem(DEMO_REVIEW_KEY, String(args.text));
+				return;
+			case 'review_replay_open':
+				return `/demo/studio-review-replay/${String(args.commit).slice(0, 12)}`;
+			case 'review_replay_close':
+				return;
 			case 'replay_read':
 				return demoReplay(DEMO_ID);
 			case 'plugin:opener|open_url':
