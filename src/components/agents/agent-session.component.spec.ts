@@ -467,6 +467,76 @@ describe('the check of its change', () => {
 	});
 });
 
+describe('the links of a session', () => {
+	const PR = 'https://github.com/acme/harmony/pull/12';
+	const PREVIEW = 'http://localhost:5173/player';
+	const done = (text: string, brief: AgentItem['brief'] = BRIEF): AgentItem[] => [{ kind: 'user', text: 'Add a shuffle button, see https://github.com/acme/harmony/issues/7' }, { kind: 'text', text: 'Reading https://example.com/docs first.' }, { kind: 'tool', text: 'Bash', detail: 'gh pr create' }, { kind: 'text', text, brief }];
+	const linkPill = (el: HTMLElement): HTMLElement | null => all(el, '.status button').find((x) => /^\d+ links?$/.test(read(x))) ?? null;
+
+	test('a link in its last message is a button on the "Needs you" line, and a click opens it in the browser', async () => {
+		const brief = { ...BRIEF, needs: 'Look over the pull request' };
+		const el = await pane(session({ brief, review: true, items: done(`Opened ${PR}.`, brief) }));
+		w.on('plugin:opener|open_url', () => undefined);
+		expect(read(find(el, 'dl')!)).toContain('Needs you Look over the pull request Pull request #12');
+		const open = button(find(el, 'dl')!, 'Pull request #12')!;
+		expect(open.getAttribute('title')).toBe(`Open ${PR} in your browser`);
+		await press(open);
+		expect(w.sent('plugin:opener|open_url').map((c) => c.args.url)).toEqual([PR]);
+	});
+
+	test('the addresses a brief was written with are used, not its shortened lines', async () => {
+		const brief = { ...BRIEF, needs: 'Check the preview at http://localhost:5173/myplayer', links: ['http://localhost:5173/my_player'] };
+		const el = await pane(session({ brief, items: done('', brief) }));
+		expect(button(find(el, 'dl')!, 'localhost:5173/my_player')).not.toBeNull();
+	});
+
+	test('with more links than buttons the rest are behind "+N more", which opens the list', async () => {
+		const el = await pane(session({ brief: BRIEF, items: done(`Opened ${PR}, preview at ${PREVIEW}, notes at https://example.com/notes`) }));
+		const line = find(el, 'dl')!;
+		expect(all(line, 'ml-button').map((b) => read(b))).toEqual(['Pull request #12', 'localhost:5173/player', '+1 more']);
+		expect(find(el, '.linklist')).toBeNull();
+		await press(button(line, '+1 more'));
+		expect(find(el, '.linklist')).not.toBeNull();
+	});
+
+	test('a last message without links has no button, whatever came before it', async () => {
+		const el = await pane(session({ brief: BRIEF, items: done('All done.') }));
+		expect(all(find(el, 'dl')!, 'ml-button')).toEqual([]);
+	});
+
+	test('no buttons while a turn runs', async () => {
+		const el = await pane(session({ status: 'running', items: done(`Opened ${PR}.`) }));
+		expect(button(el, 'Pull request #12')).toBeNull();
+	});
+
+	test('the status line counts every link of the session, and its pill opens them, the latest first', async () => {
+		const el = await pane(session({ brief: BRIEF, items: done(`Opened ${PR}.`) }));
+		w.on('plugin:opener|open_url', () => undefined);
+		expect(statusLine(el)).toContain('3 links');
+		expect(find(el, '.linklist')).toBeNull();
+		await click(linkPill(el)!);
+		expect(all(find(el, '.linklist')!, 'li').map((li) => read(li))).toEqual([`Pull request #12 ${PR}`, 'example.com/docs https://example.com/docs', 'Issue #7 https://github.com/acme/harmony/issues/7']);
+		await click(find(find(el, '.linklist')!, 'li:last-child button')!);
+		expect(w.sent('plugin:opener|open_url').map((c) => c.args.url)).toEqual(['https://github.com/acme/harmony/issues/7']);
+		await click(linkPill(el)!);
+		expect(find(el, '.linklist')).toBeNull();
+	});
+
+	test('a question lists its links too, and a session without any has no pill', async () => {
+		const asked = await pane(question({ items: [{ kind: 'user', text: 'Where are the docs?' }, { kind: 'text', text: 'At https://example.com/docs' }] }));
+		expect(statusLine(asked)).toContain('1 link');
+		asked.remove();
+		const none = await pane(session());
+		expect(linkPill(none)).toBeNull();
+	});
+
+	test('an address is shown as text', async () => {
+		const el = await pane(session({ brief: BRIEF, items: done('See https://example.com/<img/src=x/onerror=alert(1)>') }));
+		await click(linkPill(el)!);
+		expect(all(el, '.linklist img, dl img').length).toBe(0);
+	});
+});
+
 describe('the brief above the transcript', () => {
 	test('says what was asked, what it did and that nothing is needed', async () => {
 		const el = await pane(session({ brief: BRIEF, items: [{ kind: 'user', text: 'Add a shuffle button to the player' }, { kind: 'text', text: 'Long reply.', brief: BRIEF }] }));

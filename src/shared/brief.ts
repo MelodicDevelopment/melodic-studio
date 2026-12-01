@@ -14,6 +14,7 @@
  * to the transcript when a turn ended without one. Everything here is text from Claude: text
  * bindings only.
  */
+import { urlsIn } from './links.ts';
 
 export interface Brief {
 	/** A name for the whole task, a few words. */
@@ -24,6 +25,11 @@ export interface Brief {
 	needs: string | null;
 	/** Short answers to `needs`, when it is a question that has obvious ones. Sent as they are. */
 	choices: string[];
+	/**
+	 * The web addresses its lines held, as they were written: the lines above are shortened and
+	 * stripped of Markdown, which can break an address. Absent when there are none.
+	 */
+	links?: string[];
 }
 
 const MAX_TITLE = 60;
@@ -116,8 +122,9 @@ export function parseBrief(text: string): { brief: Brief | null; rest: string } 
 		return { brief: null, rest: text };
 	}
 	const needs = !fields.needs || NOTHING.test(fields.needs) ? null : fields.needs;
+	const links = urlsIn(text.slice(block.bodyStart, block.bodyEnd));
 	return {
-		brief: { title: fields.title ?? '', did: fields.did ?? '', needs, choices: needs ? choices : [] },
+		brief: { title: fields.title ?? '', did: fields.did ?? '', needs, choices: needs ? choices : [], ...(links.length ? { links } : {}) },
 		rest: [text.slice(0, block.start).replace(/\s+$/, ''), text.slice(block.end).replace(/^\s*\n/, '').replace(/\s+$/, '')].filter(Boolean).join('\n'),
 	};
 }

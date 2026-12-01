@@ -12,6 +12,8 @@ import { bucketOf, type Bucket } from '../../shared/attention';
 import { relativeTime } from '../../shared/format';
 import { CONV_STATE_LABELS } from '../workspace/conversation-state';
 import { convAgentState, stateStyles, timesLine } from './agent-state';
+import { lastLinks } from '../../shared/links';
+import { linkButtons } from './link-buttons';
 
 /** One card or row: an agent session or a Claude conversation, with where it stands. */
 type Entry = { bucket: Bucket; at: number; key: string; repoId: string } & ({ session: AgentSession; conv?: undefined } | { conv: Conversation; session?: undefined });
@@ -174,6 +176,8 @@ function sessionCard(self: AgentsOverviewComponent, e: Entry & { session: AgentS
 	const lead = sum.needs ?? sum.now ?? (investigation ? stateLabel(s) : sum.did);
 	const canReply = !running && !investigation;
 	const replying = self.replying === s.id;
+	// What its last message links to (a pull request, a page it started): opened from the card. An investigation's last message is its report.
+	const links = running || investigation ? '' : linkButtons(lastLinks(s.items), (url) => void self.agents.follow(s, { kind: 'url', url }), () => self.open(s), 'Open this agent: all its links are under its status line');
 	return html`
 		<article class="card ${e.bucket}">
 			<header>
@@ -189,11 +193,12 @@ function sessionCard(self: AgentsOverviewComponent, e: Entry & { session: AgentS
 			${replying
 				? replyBox(self, s)
 				: s.pipeline
-					? html`<div class="acts">${pipelineActs(self, s, s.pipeline)}${canReply ? html`<ml-button variant="outline" size="sm" title="Answer it from here" @ml:click=${() => self.startReply(s)}>Reply…</ml-button>` : ''}<span class="grow"></span><ml-button variant="ghost" size="sm" @ml:click=${() => self.open(s)}>Open<ml-icon slot="icon-end" icon="arrow-right" size="xs"></ml-icon></ml-button></div>`
+					? html`<div class="acts">${pipelineActs(self, s, s.pipeline)}${links}${canReply ? html`<ml-button variant="outline" size="sm" title="Answer it from here" @ml:click=${() => self.startReply(s)}>Reply…</ml-button>` : ''}<span class="grow"></span><ml-button variant="ghost" size="sm" @ml:click=${() => self.open(s)}>Open<ml-icon slot="icon-end" icon="arrow-right" size="xs"></ml-icon></ml-button></div>`
 					: html`
 					<div class="acts">
 						${sum.choices.map((c) => html`<ml-button variant="primary" size="sm" title="Send this as your reply" @ml:click=${() => void self.agents.send(s.id, c)}>${c}</ml-button>`)}
 						${s.review && !running && !sum.choices.length ? html`<ml-button variant="primary" size="sm" title="Go to its checkout, on the Changes tab" @ml:click=${() => self.review(s)}>Review changes</ml-button>` : ''}
+						${links}
 						${canReply ? html`<ml-button variant="outline" size="sm" title="Answer it from here" @ml:click=${() => self.startReply(s)}>Reply…</ml-button>` : ''}
 						${running ? html`<ml-button variant="outline" size="sm" @ml:click=${() => void self.agents.stop(s.id)}>Stop</ml-button>` : ''}
 						${(s.review || s.unread || s.brief?.needs) && !running ? html`<ml-button variant="ghost" size="sm" title="It needs nothing more from you. Its worktree and branch stay." @ml:click=${() => self.agents.markDone(s.id)}>Mark done</ml-button>` : ''}

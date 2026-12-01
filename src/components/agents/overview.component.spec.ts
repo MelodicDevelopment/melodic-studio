@@ -485,6 +485,34 @@ describe('a card', () => {
 	});
 });
 
+describe('the links of a card', () => {
+	const PR = 'https://github.com/acme/harmony/pull/12';
+	const brief = { title: 'Shuffle button', did: 'Opened a pull request.', needs: 'Look over the pull request', choices: [] };
+
+	test('a link in its last message is a button on the card, and a click opens it in the browser', async () => {
+		seed([session({ review: true, brief, items: [{ kind: 'user', text: 'Add a shuffle button' }, { kind: 'text', text: 'See https://example.com/docs' }, { kind: 'text', text: `Opened ${PR}.`, brief }] })]);
+		w.on('plugin:opener|open_url', () => undefined);
+		const el = await page();
+		const open = button(card(el, 'Add a shuffle button'), 'Pull request #12')!;
+		expect(open.getAttribute('title')).toBe(`Open ${PR} in your browser`);
+		expect(button(card(el, 'Add a shuffle button'), 'example.com/docs')).toBeNull();
+		await press(open);
+		expect(w.sent('plugin:opener|open_url').map((c) => c.args.url)).toEqual([PR]);
+	});
+
+	test('a card whose agent is working has none', async () => {
+		seed([session({ status: 'running', items: [{ kind: 'user', text: 'Add a shuffle button' }, { kind: 'text', text: `Opened ${PR}.` }] })]);
+		const el = await page();
+		expect(button(el, 'Pull request #12')).toBeNull();
+	});
+
+	test('a task with a pipeline has it beside what its step offers', async () => {
+		seed([session({ brief, pipeline: waitingOn('ship', 'ship', 'Ready to ship'), items: [{ kind: 'user', text: 'Add a shuffle button' }, { kind: 'text', text: `Pushed: ${PR}`, brief }] })]);
+		const el = await page();
+		expect(button(card(el, 'Add a shuffle button'), 'Pull request #12')).not.toBeNull();
+	});
+});
+
 describe('a task with a pipeline on its card', () => {
 	test('shows its six steps and where it stands', async () => {
 		seed([session({ title: 'Wrap the queue', task: 'Wrap the queue', pipeline: waitingOn('approve', 'plan', 'Approve the plan to start coding.') })]);

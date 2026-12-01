@@ -3,6 +3,7 @@ import { Service } from '@melodicdev/core/injection';
 import { html, css } from '@melodicdev/core/template';
 import { AgentsStore, nameOf, scopeOf, summary, type AgentItem, type AgentSession, type WorkCheck } from '../../services/agents.store';
 import { wordCount } from '../../shared/brief';
+import { allLinks, lastLinks, linkLabel } from '../../shared/links';
 import { AiFeaturesStore } from '../../services/ai-features.store';
 import { RepoStore } from '../../services/repo.store';
 import { WorkspaceStore } from '../../services/workspace.store';
@@ -15,6 +16,7 @@ import { samePath } from '../../services/agent-paths';
 import { AGENT_MODELS, AGENT_MODES } from './agents.component';
 import { richText, richTextStyles, type RichOptions } from './rich-text';
 import { stateChip, stateStyles, timesLine } from './agent-state';
+import { linkButtons } from './link-buttons';
 
 type DialogId = Parameters<DialogService['close']>[0];
 
@@ -201,6 +203,38 @@ function checkDetail(self: AgentSessionComponent, s: AgentSession) {
 	`;
 }
 
+/** Every web address written in the session, at the end of the line under the title: a pill with their count, which opens the list under the line. */
+function linksPill(self: AgentSessionComponent, s: AgentSession) {
+	const found = allLinks(s.items).length;
+	if (!found) {
+		return '';
+	}
+	const open = self.linksOpen === s.id;
+	return html`
+		<button class="pill links" title=${`Every link written in this session. Click to ${open ? 'fold them away' : 'see them'}.`} aria-expanded=${open ? 'true' : 'false'} @click=${() => (self.linksOpen = open ? null : s.id)}>
+			<ml-icon icon="link" size="sm"></ml-icon>${count(found, 'link')}<ml-icon icon=${open ? 'caret-down' : 'caret-right'} size="xs"></ml-icon>
+		</button>
+	`;
+}
+
+/** The session's links, the latest first, shown when their pill is clicked. The addresses are Claude's or the user's words: text bindings only. */
+function linksDetail(self: AgentSessionComponent, s: AgentSession) {
+	if (self.linksOpen !== s.id) {
+		return '';
+	}
+	const urls = allLinks(s.items);
+	if (!urls.length) {
+		return '';
+	}
+	return html`
+		<div class="check linklist">
+			<ul>
+				${urls.map((url) => html`<li><button title=${`Open ${url} in your browser`} @click=${() => self.openLink(s, url)}>${linkLabel(url)}</button><span title=${url}>${url}</span></li>`)}
+			</ul>
+		</div>
+	`;
+}
+
 /** An image that went with a message: small in the transcript, large on a click. */
 function sentShot(self: AgentSessionComponent, id: string, name: string) {
 	const url = self.agents.shot(id, name);
@@ -226,6 +260,8 @@ function briefBlock(self: AgentSessionComponent, s: AgentSession) {
 	}
 	const sum = summary(s);
 	const running = s.status === 'running';
+	// What its last message links to (a pull request, a page it started) is one click from here.
+	const links = running ? [] : lastLinks(s.items);
 	return html`
 		<dl class="brief">
 			${sum.asked ? html`<div class="br"><dt>Asked</dt><dd>${sum.asked}</dd></div>` : ''}
@@ -243,6 +279,9 @@ function briefBlock(self: AgentSessionComponent, s: AgentSession) {
 							<span>${sum.needs ?? 'Nothing. It is finished.'}</span>
 							${sum.choices.length
 								? html`<span class="choices">${sum.choices.map((c) => html`<ml-button variant="primary" size="sm" title="Send this as your reply" @ml:click=${() => self.answer(s, c)}>${c}</ml-button>`)}</span>`
+								: ''}
+							${links.length
+								? html`<span class="choices">${linkButtons(links, (url) => self.openLink(s, url), () => (self.linksOpen = s.id), 'Every link of this session, in a list under its status line')}</span>`
 								: ''}
 						</dd>
 					</div>
@@ -390,9 +429,11 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 					${s.cost ? html`<span>$${s.cost.toFixed(2)}</span>` : ''}
 					${times.line ? html`<span class="times" title=${times.full}><ml-icon icon="clock" size="sm"></ml-icon>${times.line}</span>` : ''}
 				</div>
+				${linksPill(self, s)}
 				${checkPill(self, s)}
 			</div>
 			${mergeDialog(self, s, tree?.changes ?? 0)}
+			${linksDetail(self, s)}
 			${checkDetail(self, s)}
 			${s.pipeline ? html`<ms-pipeline .sessionId=${s.id} @merge=${() => self.openMerge(s)} @pr=${() => void self.openPr(s)}></ms-pipeline>` : briefBlock(self, s)}
 
@@ -516,7 +557,12 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 		.pill.ok {
 			color: var(--ml-color-success);
 		}
-		.pill.ok:hover {
+		.pill.links {
+			color: var(--ml-color-text-muted);
+			cursor: pointer;
+		}
+		.pill.ok:hover,
+		.pill.links:hover {
 			background: var(--ms-hover);
 		}
 		.pill.bad {
@@ -608,6 +654,17 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			flex: 1 1 100%;
 		}
 		.check li.more {
+			color: var(--ml-color-text-muted);
+		}
+		/* The session's links: what each is, then its address. A long session's list scrolls. */
+		.linklist ul {
+			max-height: 168px;
+			overflow-y: auto;
+		}
+		.linklist li button {
+			font-family: inherit;
+		}
+		.linklist li span {
 			color: var(--ml-color-text-muted);
 		}
 		.head h2 {
@@ -949,6 +1006,8 @@ export class AgentSessionComponent {
 	bigShot: string | null = null;
 	/** The session whose check is unfolded under its status line (the pill at the end of it). */
 	checkOpen: string | null = null;
+	/** The session whose list of links is unfolded under its status line. */
+	linksOpen: string | null = null;
 	/** Merge dialog: the branch picked (or NEW_BRANCH), and the new branch's name and starting point. */
 	into = '';
 	newName = '';
@@ -1011,6 +1070,11 @@ export class AgentSessionComponent {
 			const id = s.id;
 			queueMicrotask(() => agents.seen(id));
 		}
+	}
+
+	/** One of the session's web addresses, opened in the browser. */
+	openLink(s: AgentSession, url: string): void {
+		void this.agents.follow(s, { kind: 'url', url });
 	}
 
 	/** A link in an answer was clicked. */

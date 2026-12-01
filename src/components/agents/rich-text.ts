@@ -8,6 +8,7 @@
 import { html } from '@melodicdev/core/template';
 import { repoRelative } from '../../services/agent-paths';
 import type { AgentRef } from '../../services/agents.store';
+import { trimUrl } from '../../shared/links';
 
 export type Ref = AgentRef;
 
@@ -114,7 +115,7 @@ function prose(text: string, o: RichOptions): Inline[] {
 	const word = /(https?:\/\/[^\s<>"'`]+)|[^\s<>"'`()[\]{},;=|]+/gi;
 	for (let m = word.exec(text); m; m = word.exec(text)) {
 		// "see src/a.ts:42." ends a sentence, not the reference.
-		const token = m[0].replace(m[1] ? /[.,;:!?)\]]+$/ : /[.:!?]+$/, '');
+		const token = m[1] ? trimUrl(m[0]) : m[0].replace(/[.:!?]+$/, '');
 		if (token.length < 3) {
 			continue;
 		}

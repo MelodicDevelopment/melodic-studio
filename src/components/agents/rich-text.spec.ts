@@ -132,6 +132,10 @@ describe('the only links are the ones made here', () => {
 		expect(linkTexts(box)).toEqual(['https://example.com/a/b', 'https://example.org/x']);
 	});
 
+	test('a bracket that belongs to the address stays in it', () => {
+		expect(refs('(see https://en.wikipedia.org/wiki/Rust_(language)).')).toEqual([{ kind: 'url', url: 'https://en.wikipedia.org/wiki/Rust_(language)' }]);
+	});
+
 	test('an address in angle brackets is a link', () => {
 		expect(refs('<https://example.com/x>')).toEqual([{ kind: 'url', url: 'https://example.com/x' }]);
 	});
