@@ -475,7 +475,6 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 		const times = timesLine(s);
 		return html`
 			<div class="head">
-				<ml-button variant="ghost" size="sm" class="desk" title="Every agent of this repository, as cards" aria-label="Back to all agents" @ml:click=${() => agents.showDesk()}><ml-icon icon="squares-four"></ml-icon></ml-button>
 				<h2 class="grow" title=${s.title}>${nameOf(s)}</h2>
 				${s.group ? html`<ml-button variant="outline" size="sm" @ml:click=${() => agents.compare(s.group!)}><ml-icon slot="icon-start" icon="columns"></ml-icon>Compare attempts</ml-button>` : ''}
 				${ask
@@ -488,6 +487,7 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 				${(s.review || s.brief?.needs) && !running
 					? html`<ml-button variant="ghost" size="sm" title="It needs nothing more from you: say so when its work was merged somewhere this app cannot see (a squashed pull request), or is not wanted. Its worktree and branch can go too." @ml:click=${() => void agents.askDone(s.id)}><ml-icon slot="icon-start" icon="check"></ml-icon>Mark done</ml-button>`
 					: ''}
+				<ml-button variant="ghost" size="sm" class="close" title="Close it: back to every agent of this repository. It stays in the list, and goes on working if it is." aria-label="Close" @ml:click=${() => agents.showDesk()}><ml-icon icon="x"></ml-icon></ml-button>
 			</div>
 			<div class="status">
 				${stateChip(s)}

@@ -1386,3 +1386,230 @@ describe('how the review went about it', () => {
 		expect(p.note).toBe('The checks that ran pass, but 1 thing nothing checked (see Ship). Merge it or open a pull request.');
 	});
 });
+
+describe('shipping by the repository\'s rule set', () => {
+	const HEAD = 'abc1234def5678';
+	const PR = { id: '31', title: 'Queue wraps on repeat', url: 'https://example.com/pull/31', existed: false, base: 'develop' };
+	/** A change no language server has anything to say about, so with every check clean nothing is left unchecked. */
+	const DOCS = { ...CHANGED, files: [{ path: 'README.md', oldPath: null, status: 'modified' }] };
+
+	/** The open repository uses a rule set like this one from now on. */
+	async function rules(r: Partial<import('../shared/ship').ShipRules> = {}): Promise<void> {
+		const ships = w.get((await import('./ship.store')).ShipStore);
+		const id = ships.add();
+		ships.change(id, { name: 'NHA', action: 'pr', into: 'develop', ...r });
+		ships.assign(repos.repo()!.id, id);
+	}
+
+	/** The task's worktree as the checks left it: at the commit they saw, with nothing uncommitted. */
+	function still(id: string, over: Record<string, unknown> = {}): void {
+		w.on('worktree_list', () => [{ path: session(id).cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 0, landed: false, ...over }]);
+	}
+
+	/** A bug task through its first round with nothing found, under the rule set given. */
+	async function round(r: Partial<import('../shared/ship').ShipRules>, o: { diff?: unknown; needs?: string } = {}): Promise<string> {
+		await rules(r);
+		w.on('pipeline_review_diff', () => o.diff ?? DOCS);
+		w.on('pipeline_pr', () => PR);
+		const id = await coding();
+		still(id);
+		await endTurn(id, { did: 'The queue wraps to the first track.', needs: o.needs });
+		await answerReview([]);
+		await tick(8);
+		return id;
+	}
+
+	test('without a rule set a task waits as before, and there is nothing to carry out', async () => {
+		const id = await shipping();
+		expect(pipes.rules(id)).toBeNull();
+		expect(await pipes.ship(id)).toBe(false);
+		expect(pipe(id).reason).toBe('ship');
+		expect(w.sent('pipeline_pr')).toEqual([]);
+		expect(w.sent('pipeline_merge')).toEqual([]);
+	});
+
+	test('a rule set that asks: the task waits, saying what its click will do', async () => {
+		const id = await round({ when: 'ask' });
+		expect(pipe(id).reason).toBe('ship');
+		expect(pipe(id).note).toBe('Every check passes. Open a pull request into develop.');
+		expect(pipes.shipWords(id)).toBe('Open a pull request into develop');
+		expect(pipes.held(session(id))).toBeNull();
+		expect(w.sent('pipeline_pr')).toEqual([]);
+	});
+
+	test('the click opens the pull request from the task\'s own worktree, with what was checked as its description', async () => {
+		const id = await round({ when: 'ask' });
+		const s = session(id);
+		expect(await pipes.ship(id)).toBe(true);
+		const [sent] = w.sent('pipeline_pr');
+		expect(sent.args).toMatchObject({ id: s.repoId, cwd: s.cwd, title: 'Queue wraps on repeat', base: 'develop', draft: false });
+		expect(String(sent.args.body)).toMatch(/^The queue wraps to the first track\.\n\n## Checks\n\n```\nEvery check passed/);
+		const p = pipe(id);
+		expect(p.step).toBe('done');
+		expect(p.waiting).toBe(false);
+		expect(p.pr).toEqual({ id: '31', title: PR.title, url: PR.url, base: 'develop' });
+		expect(p.shippedBy).toBeNull();
+		expect(p.steps.ship).toMatchObject({ state: 'done', summary: 'Pull request #31 opened into develop.' });
+		// Its worktree and branch are what the review's changes will be made in: nothing is merged or deleted.
+		for (const cmd of ['pipeline_merge', 'pipeline_clean', 'merge_branch', 'pr_create']) {
+			expect(w.sent(cmd)).toEqual([]);
+		}
+		// Nothing moved the window to do it.
+		expect(w.sent('worktree_switch')).toEqual([]);
+	});
+
+	test('a rule set that acts by itself ships a clean task without a click, and says who did', async () => {
+		const id = await round({ when: 'clean' });
+		expect(w.sent('pipeline_pr').length).toBe(1);
+		const p = pipe(id);
+		expect(p.step).toBe('done');
+		expect(p.shippedBy).toBe('NHA');
+		expect(p.steps.ship.summary).toBe('Pull request #31 opened into develop. Done by the rule set “NHA”, without a click.');
+		expect(w.toasts.some((t) => t.kind === 'success' && / shipped$/.test(t.title) && t.message === 'Pull request #31 opened into develop.')).toBe(true);
+	});
+
+	test('it does not ship by itself what nothing checked: code no compiler looked at waits for the click', async () => {
+		const id = await round({ when: 'clean' }, { diff: CHANGED });
+		expect(w.sent('pipeline_pr')).toEqual([]);
+		expect(pipe(id).reason).toBe('ship');
+		expect(pipes.held(session(id))).toBe('1 thing nothing checked.');
+		expect(pipe(id).note).toContain('The rule set “NHA” ships it when nothing is left unchecked.');
+		// The click still carries the rule set out: the person has judged the gap.
+		expect(await pipes.ship(id)).toBe(true);
+		expect(pipe(id).shippedBy).toBeNull();
+	});
+
+	test('nor a task whose last word was a question', async () => {
+		const id = await round({ when: 'clean' }, { needs: 'Should the old endpoint stay?' });
+		expect(w.sent('pipeline_pr')).toEqual([]);
+		expect(pipes.held(session(id))).toBe('Claude asked something first: Should the old endpoint stay?');
+	});
+
+	test('nor work that moved after it was checked', async () => {
+		await rules({ when: 'clean' });
+		w.on('pipeline_review_diff', () => DOCS);
+		w.on('pipeline_pr', () => PR);
+		const id = await coding();
+		still(id, { changes: 2 });
+		await endTurn(id, { did: 'The queue wraps to the first track.' });
+		await answerReview([]);
+		await tick(8);
+		expect(w.sent('pipeline_pr')).toEqual([]);
+		expect(pipes.held(session(id))).toMatch(/2 uncommitted changes the checks never saw/);
+	});
+
+	test('nor a task with a review finding left to judge', async () => {
+		await rules({ when: 'clean' });
+		w.on('pipeline_review_diff', () => DOCS);
+		w.on('pipeline_pr', () => PR);
+		const id = await coding();
+		still(id);
+		await endTurn(id);
+		await answerReview([NIT, RISK]);
+		// The risk sends it to Fix once; after that it is only listed, and a person decides.
+		await endTurn(id, { did: 'Guarded the empty queue.' });
+		await answerReview([RISK]);
+		await tick(8);
+		expect(pipe(id).reason).toBe('ship');
+		expect(w.sent('pipeline_pr')).toEqual([]);
+		expect(pipes.held(session(id))).toBe('The review left something for you to judge.');
+	});
+
+	test('a merge rule set merges where the branch is checked out, then cleans up', async () => {
+		w.on('pipeline_merge', () => ({ into: 'main', head: 'd'.repeat(40), at: '/somewhere' }));
+		w.on('pipeline_clean', () => ({ removedTree: true, deletedBranch: true, deletedRemote: [`origin/${BRANCH}`], problems: [] }));
+		const id = await round({ name: 'Melodic', action: 'merge', into: '', when: 'clean' });
+		const s = session(id);
+		expect(w.sent('pipeline_merge').map((c) => c.args)).toEqual([{ id: s.repoId, cwd: s.cwd, into: '' }]);
+		expect(w.sent('pipeline_clean').map((c) => c.args)).toEqual([{ id: s.repoId, cwd: s.cwd, branch: BRANCH }]);
+		expect(at('pipeline_merge')).toBeLessThan(at('pipeline_clean'));
+		expect(pipe(id).step).toBe('done');
+		expect(pipe(id).steps.ship.summary).toBe('Merged into main. Done by the rule set “Melodic”, without a click.');
+		expect(pipe(id).pr ?? null).toBeNull();
+		expect(w.sent('pipeline_pr')).toEqual([]);
+	});
+
+	test('a merge that is refused leaves the task waiting at Ship with the reason, and nothing is cleaned up', async () => {
+		w.on('pipeline_merge', () => { throw appError('error', 'main is checked out with uncommitted changes. Commit or stash them, then merge.'); });
+		const id = await round({ name: 'Melodic', action: 'merge', into: 'main', when: 'clean' });
+		const p = pipe(id);
+		expect(p.step).toBe('ship');
+		expect(p.waiting).toBe(true);
+		expect(p.reason).toBe('ship');
+		expect(p.note).toBe('Merging into main failed: main is checked out with uncommitted changes. Commit or stash them, then merge.');
+		expect(p.steps.ship.state).toBe('you');
+		expect(w.sent('pipeline_clean')).toEqual([]);
+		expect(needsYou().at(-1)).toBe(p.note);
+	});
+
+	test('a pull request that cannot be opened says why, and the click tries again', async () => {
+		const id = await round({ when: 'ask' });
+		w.on('pipeline_pr', () => { throw appError('error', 'gh is not signed in. Run: gh auth login'); });
+		expect(await pipes.ship(id)).toBe(false);
+		expect(pipe(id).note).toBe('Opening the pull request failed: gh is not signed in. Run: gh auth login');
+		expect(pipe(id).reason).toBe('ship');
+		expect(pipe(id).pr ?? null).toBeNull();
+		w.on('pipeline_pr', () => PR);
+		expect(await pipes.ship(id)).toBe(true);
+		expect(pipe(id).pr?.id).toBe('31');
+	});
+
+	test('two clicks open one pull request', async () => {
+		const id = await round({ when: 'ask' });
+		const both = await Promise.all([pipes.ship(id), pipes.ship(id)]);
+		expect(both).toEqual([true, false]);
+		expect(w.sent('pipeline_pr').length).toBe(1);
+	});
+
+	test('more work on a task that has its pull request: the push is what updates it, and Ship says so', async () => {
+		const id = await round({ when: 'ask' });
+		await pipes.ship(id);
+		await pipes.message(id, 'The reviewer wants the helper renamed');
+		await tick();
+		await endTurn(id, { did: 'Renamed the helper.' });
+		await answerReview([]);
+		await tick(8);
+		expect(pipe(id).reason).toBe('ship');
+		expect(pipe(id).note).toBe('Every check passes. Pull request #31 has it already.');
+		w.on('pipeline_pr', () => ({ ...PR, existed: true }));
+		expect(await pipes.ship(id)).toBe(true);
+		expect(pipe(id).steps.ship.summary).toMatch(/^Pull request #31 into develop has the new work/);
+	});
+
+	test('once its pull request is merged and fetched, what the task left behind goes', async () => {
+		const id = await round({ when: 'ask' });
+		await pipes.ship(id);
+		const s = session(id);
+		let cleaned = false;
+		w.on('pipeline_clean', () => { cleaned = true; return { removedTree: true, deletedBranch: true, deletedRemote: [`origin/${BRANCH}`], problems: [] }; });
+		// Not yet merged: left alone.
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pipeline_clean')).toEqual([]);
+		w.on('worktree_list', () => (cleaned ? [] : [{ path: s.cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 0, landed: true }]));
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pipeline_clean').map((c) => c.args)).toEqual([{ id: s.repoId, cwd: s.cwd, branch: BRANCH }]);
+		expect(pipe(id).steps.ship.summary).toBe('Pull request #31 was merged: its work is in the main branch.');
+		// Looked at again, it is not cleaned up twice.
+		cleaned = false;
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pipeline_clean').length).toBe(1);
+	});
+
+	test('changing a repository\'s rule set to one that asks stops it shipping by itself', async () => {
+		await rules({ when: 'clean' });
+		const ships = w.get((await import('./ship.store')).ShipStore);
+		ships.assign(repos.repo()!.id, null);
+		w.on('pipeline_review_diff', () => DOCS);
+		const id = await coding();
+		still(id);
+		await endTurn(id);
+		await answerReview([]);
+		await tick(8);
+		expect(pipe(id).reason).toBe('ship');
+		expect(w.sent('pipeline_pr')).toEqual([]);
+		expect(pipe(id).note).toBe('Every check passes. Merge it or open a pull request.');
+	});
+});

@@ -146,6 +146,10 @@ export interface Pipeline {
 	/** Every pass through Review and Test so far, oldest first. Missing on tasks from before 0.7. */
 	rounds?: Round[];
 	checked?: Checked | null;
+	/** The pull request it was shipped as (`shared/ship.ts`): its worktree and branch stay until that is merged. */
+	pr?: { id: string; url: string; title: string; base: string } | null;
+	/** The ship rule set that shipped it without a click, by its name. Missing when the user did. */
+	shippedBy?: string | null;
 }
 
 export function modelFor(p: Pipeline, step: ClaudeStep): string {
@@ -355,7 +359,7 @@ export function statusOf(p: Pipeline, running: boolean): string {
 		case 'fix':
 			return running ? `Fix ${p.fixes} of ${p.allowedFixes}` : 'Committing the fix';
 		case 'ship':
-			return 'Ready to ship';
+			return p.steps.ship.state === 'run' ? 'Shipping' : 'Ready to ship';
 		default:
 			return p.steps.ship.state === 'skip' ? 'Discarded' : 'Shipped';
 	}

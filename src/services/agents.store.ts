@@ -711,6 +711,20 @@ export class AgentsStore {
 				}
 			}
 		}
+		// A task shipped as a pull request keeps its worktree for the review's changes. Once its commits are in
+		// the main branch (merged on the host, then fetched), what is left of it goes. A squashed merge cannot
+		// be seen this way: Mark done cleans up after one.
+		for (const s of this.sessions()) {
+			const p = s.pipeline;
+			if (s.repoId !== repoId || !p?.pr || p.step !== 'done' || s.status === 'running' || p.steps.ship.summary.endsWith('in the main branch.')) {
+				continue;
+			}
+			const tree = trees.find((w) => !w.isMain && samePath(w.path, s.cwd));
+			if (tree && tree.changes === 0 && tree.landed && tree.head !== s.base) {
+				this.update(s.id, (x) => (x.pipeline ? { ...x, pipeline: { ...x.pipeline, steps: { ...x.pipeline.steps, ship: { ...x.pipeline.steps.ship, summary: `Pull request #${p.pr!.id} was merged: its work is in the main branch.` } } } } : x), false);
+				this.landed.forEach((hook) => hook(s.id));
+			}
+		}
 	}
 
 	/**

@@ -90,6 +90,19 @@ export interface PipelineTestRun {
 	timedOut: boolean;
 	stopped: boolean;
 }
+/** A task's pull request as its ship rules made or found it (src-tauri/src/host_cli.rs `pr_for`). */
+export interface PipelinePr extends PullRequestRef {
+	/** It was open already: the push before this is what updated it. */
+	existed: boolean;
+	base: string;
+}
+/** How a task's branch was merged for its ship rules (src-tauri/src/pipeline.rs `merge_into`). */
+export interface PipelineMerged {
+	into: string;
+	head: string;
+	/** The checkout the merge was made in; null when `into` is checked out nowhere and was moved forward. */
+	at: string | null;
+}
 /** What cleaning up after a task removed (src-tauri/src/pipeline.rs `clean_up`). */
 export interface PipelineCleaned {
 	removedTree: boolean;
@@ -797,6 +810,10 @@ export class BackendService {
 	pipelineClean(id: string, cwd: string, branch: string) { return this.call<PipelineCleaned>('pipeline_clean', { id, cwd, branch }); }
 	/** What a task's review covers: its worktree since `base`. */
 	pipelineReviewDiff(id: string, cwd: string, base: string | null) { return this.call<ReviewDiff>('pipeline_review_diff', { id, cwd, base }); }
+	/** Ship a task as a pull request from its worktree: the one its branch has, else a new one. Empty `base`: the default branch. This publishes. */
+	pipelinePr(id: string, cwd: string, title: string, body: string, base: string, draft: boolean) { return this.call<PipelinePr>('pipeline_pr', { id, cwd, title, body, base, draft }); }
+	/** Ship a task by merging its branch into `into` (empty: the main checkout's branch) where that is checked out. No checkout is switched. */
+	pipelineMerge(id: string, cwd: string, into: string) { return this.call<PipelineMerged>('pipeline_merge', { id, cwd, into }); }
 	aiReviewDiff(id: string, scope: ReviewScope, base: string | null = null) { return this.call<ReviewDiff>('ai_review_diff', { id, scope, base }); }
 	/** What the review has learned (`shared/review.ts`), as it was last saved; null when nothing was. */
 	reviewMemoryLoad() { return this.call<string | null>('review_memory_load'); }
@@ -1217,6 +1234,8 @@ class DemoBackend {
 	private demoAsks = 0;
 	/** Worktrees whose tests ran once already (the first run fails a test). */
 	private readonly demoTested = new Set<string>();
+	/** The pull request the preview opened for each worktree. */
+	private readonly demoPrs = new Map<string, PullRequestRef>();
 
 	/** The rest of the demo investigation, once the user has answered its question. */
 	private demoInvestigate(key: string, allowed: boolean): void {
@@ -1601,6 +1620,21 @@ class DemoBackend {
 			}
 			case 'pipeline_review_diff':
 				return this.call('ai_review_diff', { id: args.id, scope: 'work', base: args.base });
+			case 'pipeline_pr': {
+				// One pull request per worktree: asked again, it is the same one, as on a real host.
+				const where = String(args.cwd);
+				const was = this.demoPrs.get(where);
+				const pr = was ?? { id: String(128 + this.demoPrs.size), title: String(args.title), url: `https://github.com/demo/harmony/pull/${128 + this.demoPrs.size}` };
+				this.demoPrs.set(where, pr);
+				return new Promise((resolve) => setTimeout(() => resolve({ ...pr, existed: !!was, base: String(args.base) || 'main' } satisfies PipelinePr), 600));
+			}
+			case 'pipeline_merge': {
+				const main = this.worktreeList.find((w) => w.isMain);
+				const into = String(args.into) || main?.branch || 'main';
+				const tree = this.worktreeList.find((w) => w.path === args.cwd);
+				this.worktreeList = this.worktreeList.map((w) => (w.path === args.cwd ? { ...w, landed: true } : w));
+				return { into, head: tree?.head ?? 'c'.repeat(40), at: main?.branch === into ? main.path : null } satisfies PipelineMerged;
+			}
 			// The preview has no data folder: what the review learned stays in the browser's storage.
 			case 'review_memory_load':
 				return localStorage.getItem(DEMO_REVIEW_KEY);

@@ -589,3 +589,21 @@ test('how long it took is said in words', async () => {
 	const { took } = await import('./investigation.component');
 	expect([20_000, 60_000, 3 * 60_000 + 20_000, 59 * 60_000, 65 * 60_000, 125 * 60_000].map(took)).toEqual(['under a minute', '1 min', '3 min', '59 min', '1 h 5 min', '2 h 5 min']);
 });
+
+describe('closing it', () => {
+	// Rick, 2026-12-01: with an agent open there was no close button to be seen (a session's was an unlabelled
+	// icon on the left, an investigation had none). It is an X at the right end of the header now.
+	test('the header ends with Close, while it works and once it has reported; it goes back to the agents and stops nothing', async () => {
+		for (const s of [session({ step: 2 }), concluded()]) {
+			document.body.replaceChildren();
+			const el = await pane(s);
+			const close = find(el, 'header [aria-label="Close"]')!;
+			expect(all(el, 'header ml-button').at(-1)).toBe(close);
+			await click(find(close, 'button')!);
+			await settle();
+			expect(agents.selectedId()).toBeNull();
+			expect(agents.sessions().length).toBe(1);
+			expect(w.sent('agent_stop')).toEqual([]);
+		}
+	});
+});

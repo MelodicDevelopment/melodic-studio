@@ -602,3 +602,98 @@ describe('the evidence at Ship', () => {
 		expect(!!button(el, 'Copied')).toBe(true);
 	});
 });
+
+describe('ready to ship, in a repository with a ship rule set', () => {
+	const passed = { ok: true, summary: '12 passed', failures: [], commands: ['npm test'], output: '', none: false, printed: '', millis: 1500 };
+	/** Waiting at Ship with every check run on a change no compiler has a word about: nothing is left unchecked. */
+	const ready = (over: Partial<Pipeline> = {}, session: Partial<AgentSession> = {}): AgentSession =>
+		task(
+			waiting(
+				{ ...at('ship'), tests: passed, rounds: [{ fixes: 0, holding: 0, notes: 0, tests: '12 passed', ok: true }], checked: { head: 'c'.repeat(40), at: Date.now(), files: [{ path: 'README.md', status: 'modified' }], commits: 1, truncated: false }, ...over },
+				'ship',
+				'Every check passes. Open a pull request into develop.'
+			),
+			{ brief: { title: 'Queue wraps on repeat', did: 'The queue wraps to the first track.', needs: null, choices: [] }, ...session }
+		);
+
+	async function rules(r: Partial<import('../../shared/ship').ShipRules> = {}): Promise<void> {
+		const ships = w.get((await import('../../services/ship.store')).ShipStore);
+		const id = ships.add();
+		ships.change(id, { name: 'NHA', action: 'pr', into: 'develop', ...r });
+		ships.assign(REPO, id);
+	}
+
+	test('the rule set\'s action is the first button, named for what it does; the others stay', async () => {
+		await rules();
+		const el = await track(ready());
+		expect(['Open a pull request into develop', 'Merge…', 'Open a pull request…', 'See the changes'].map((label) => !!button(el, label))).toEqual([true, true, true, true]);
+		expect(read(find(el, '.rules')!)).toBe('Rule set “NHA”: Opens a pull request into develop and keeps the worktree until it is merged. When you click. Change…');
+		expect(read(find(el, '.who')!)).toBe('You · rule set “NHA”');
+	});
+
+	test('without a rule set Ship says so, and offers to set one', async () => {
+		const el = await track(ready());
+		expect(button(el, /^Open a pull request into/)).toBeNull();
+		expect(read(find(el, '.rules')!)).toBe('This repository has no ship rules: you pick each time. Set its rules…');
+		await press(find(el, '.rules button'));
+		expect(repos.prompt().settingsTab).toBe('ship');
+	});
+
+	test('the click opens the pull request from the task\'s worktree; Ship then has its link', async () => {
+		await rules();
+		w.on('pipeline_pr', () => ({ id: '31', title: 'Queue wraps on repeat', url: 'https://example.com/pull/31', existed: false, base: 'develop' }));
+		// Answered here: the preview's own answer opens a browser window, which here would fetch the address.
+		w.on('plugin:opener|open_url', () => undefined);
+		const el = await track(ready());
+		await press(button(el, 'Open a pull request into develop'));
+		await settle();
+		expect(w.sent('pipeline_pr').map((c) => [c.args.cwd, c.args.title, c.args.base])).toEqual([[TREE, 'Queue wraps on repeat', 'develop']]);
+		expect(pipeline().step).toBe('done');
+		expect(read(pad(el, 'Ship'))).toBe('Ship pull request');
+		expect(read(detail(el))).toContain('Pull request #31 opened into develop.');
+		expect(button(el, 'Open a pull request into develop')).toBeNull();
+		const link = button(el, 'Pull request #31')!;
+		expect(link.getAttribute('title')).toBe('https://example.com/pull/31');
+		await press(link);
+		await settle();
+		expect(w.sent('plugin:opener|open_url').map((c) => c.args.url)).toEqual(['https://example.com/pull/31']);
+	});
+
+	test('a rule set that ships by itself says why it did not, when it did not', async () => {
+		await rules({ when: 'clean' });
+		const none = { ok: true, summary: 'No tests found in this project', failures: [], commands: [], output: '', none: true };
+		const el = await track(ready({ tests: none }));
+		expect(read(find(el, '.rules')!)).toBe('The rule set “NHA” did not ship it by itself: 1 thing nothing checked. Change…');
+		expect(read(find(el, '.who')!)).toBe('Studio, when every check passed · else you · rule set “NHA”');
+		// The person can still do it, having read what was not checked.
+		expect(!!button(el, 'Open a pull request into develop')).toBe(true);
+	});
+
+	test('a task its rule set shipped says so, and who did', async () => {
+		await rules({ when: 'clean' });
+		const p: Pipeline = withStep({ ...ready().pipeline!, step: 'done', waiting: false, note: null, reason: null, shippedBy: 'NHA', pr: { id: '31', title: 'T', url: 'https://example.com/pull/31', base: 'develop' } }, 'ship', { state: 'done', summary: 'Pull request #31 opened into develop. Done by the rule set “NHA”, without a click.' });
+		const el = await track(task(p));
+		await press(pad(el, 'Ship'));
+		expect(read(find(el, '.who')!)).toBe('Studio · by the rule set “NHA”');
+		expect(read(detail(el))).toContain('Done by the rule set “NHA”, without a click.');
+	});
+
+	test('a merge rule set names the branch on its button', async () => {
+		await rules({ name: 'Melodic', action: 'merge', into: '' });
+		const el = await track(ready());
+		expect(!!button(el, 'Merge into the main branch')).toBe(true);
+		w.on('pipeline_merge', () => ({ into: 'main', head: 'd'.repeat(40), at: REPO }));
+		w.on('pipeline_clean', () => ({ removedTree: true, deletedBranch: true, deletedRemote: [], problems: [] }));
+		await press(button(el, 'Merge into the main branch'));
+		await settle();
+		expect(w.sent('pipeline_merge').map((c) => c.args)).toEqual([{ id: REPO, cwd: TREE, into: '' }]);
+		expect(w.sent('pipeline_clean').length).toBe(1);
+		expect(read(pad(el, 'Ship'))).toBe('Ship merged');
+	});
+
+	test('with its pull request open already, the button says the work is there', async () => {
+		await rules();
+		const el = await track(ready({ pr: { id: '31', title: 'T', url: 'https://example.com/pull/31', base: 'develop' } }));
+		expect(!!button(el, 'Done · pull request #31 has it')).toBe(true);
+	});
+});

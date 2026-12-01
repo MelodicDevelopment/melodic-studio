@@ -22,7 +22,7 @@ export interface Prompt {
 	/** Which tab the Add repository dialog opens on. */
 	tab?: 'add' | 'scan' | 'clone' | 'create';
 	/** Which section Settings opens on. */
-	settingsTab?: 'general' | 'editor' | 'accounts' | 'language-servers';
+	settingsTab?: 'general' | 'editor' | 'accounts' | 'language-servers' | 'review' | 'ship';
 	/** Add repository dialog: open the result in a new tab instead of replacing the current one. */
 	newTab?: boolean;
 	/** A commit the dialog acts on (branch from, tag, reset to). */

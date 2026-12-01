@@ -249,13 +249,14 @@ function staleness(input: EvidenceInput): string | null {
 /**
  * What the pipeline says when it reaches Ship, for lists, cards and toasts: the checks that are the
  * pipeline's own (tests, review). The language servers' check may still be going then; the page has it.
+ * `next` is what is left to do, when the repository's ship rules say (`shared/ship.ts`).
  */
-export function shipNote(p: Pipeline): string {
+export function shipNote(p: Pipeline, next = 'Merge it or open a pull request.'): string {
 	const e = evidenceOf({ pipeline: p });
 	const after = p.fixes ? ` after ${n(p.fixes, 'fix', 'fixes')}` : '';
 	const notes = p.findings.length ? ` The review left ${n(p.findings.length, 'note')} to look at.` : '';
 	const passed = e.gaps.length ? `The checks that ran pass${after}, but ${n(e.gaps.length, 'thing')} nothing checked (see Ship).` : `Every check passes${after}.`;
-	return `${passed} Merge it or open a pull request.${notes}`;
+	return `${passed} ${next}${notes}`;
 }
 
 /** Whether there is anything to show yet: a check has run, or one is running. */

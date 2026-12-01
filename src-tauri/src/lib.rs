@@ -191,6 +191,8 @@ pub fn run() {
             pipeline::pipeline_commit,
             pipeline::pipeline_review_diff,
             pipeline::pipeline_clean,
+            pipeline::pipeline_pr,
+            pipeline::pipeline_merge,
             review::review_memory_load,
             review::review_memory_save,
             review::review_replay_open,

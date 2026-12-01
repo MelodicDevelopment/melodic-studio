@@ -125,6 +125,7 @@ function investigating(self: InvestigationComponent, s: AgentSession, i: Investi
 				</div>
 				<ml-button variant="ghost" size="sm" @ml:click=${() => (self.showLog = !self.showLog)}>${self.showLog ? 'Hide transcript' : 'Transcript'}</ml-button>
 				${running ? html`<ml-button variant="outline" size="sm" @ml:click=${() => self.agents.stop(s.id)}>Stop</ml-button>` : ''}
+				<ml-button variant="ghost" size="sm" class="close" title="Close it: back to every agent of this repository. It stays in the list, and goes on working if it is." aria-label="Close" @ml:click=${() => self.agents.showDesk()}><ml-icon icon="x"></ml-icon></ml-button>
 			</header>
 			${self.showLog
 				? transcript(self, s, links)
@@ -260,6 +261,7 @@ function report(self: InvestigationComponent, s: AgentSession, i: Investigation,
 					<h1 class="cause">${r.summary}</h1>
 				</div>
 				<ml-button variant="ghost" size="sm" @ml:click=${() => (self.showLog = !self.showLog)}>${self.showLog ? 'Back to the report' : 'Transcript'}</ml-button>
+				<ml-button variant="ghost" size="sm" class="close" title="Close it: back to every agent of this repository. It stays in the list, and goes on working if it is." aria-label="Close" @ml:click=${() => self.agents.showDesk()}><ml-icon icon="x"></ml-icon></ml-button>
 			</header>
 			${self.showLog
 				? transcript(self, s, links)

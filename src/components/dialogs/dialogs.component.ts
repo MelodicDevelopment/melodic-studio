@@ -11,7 +11,7 @@ import { dialogsTemplate } from './dialogs.template';
 import { dialogsStyles } from './dialogs.styles';
 
 export type AddTab = 'add' | 'scan' | 'clone' | 'create';
-export type SettingsTab = 'general' | 'editor' | 'accounts' | 'language-servers' | 'review';
+export type SettingsTab = 'general' | 'editor' | 'accounts' | 'language-servers' | 'review' | 'ship';
 
 /** Every dialog in the app. They are opened by id through `RepoStore.ask()`. */
 @MelodicComponent({

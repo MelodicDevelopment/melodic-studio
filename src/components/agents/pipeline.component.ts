@@ -3,6 +3,8 @@ import { Service } from '@melodicdev/core/injection';
 import { html, css } from '@melodicdev/core/template';
 import { AgentsStore, type AgentSession } from '../../services/agents.store';
 import { PipelineStore } from '../../services/pipeline.store';
+import { RepoStore } from '../../services/repo.store';
+import { rulesWords } from '../../shared/ship';
 import { DEFAULT_MODELS, MODELS, STEPS, STEP_LABELS, kindOf, loopWords, modelFor, spentOf, type ClaudeStep, type Pipeline, type StepName, type StepRecord } from '../../shared/pipeline';
 import { evidenceOf, evidenceText, hasEvidence, type Evidence, type Mark, type Proof, type ProofLine } from '../../shared/evidence';
 import { relativeTime } from '../../shared/format';
@@ -16,7 +18,7 @@ function money(n: number): string {
 }
 
 /** Under a pad: what the step cost, or what it is when it has not run. */
-function padSub(name: StepName, r: StepRecord): string {
+function padSub(name: StepName, r: StepRecord, pr = false): string {
 	if (r.state === 'skip') {
 		return 'skipped';
 	}
@@ -24,7 +26,7 @@ function padSub(name: StepName, r: StepRecord): string {
 		return 'free';
 	}
 	if (name === 'ship') {
-		return r.state === 'done' ? 'merged' : 'you';
+		return r.state === 'done' ? (pr ? 'pull request' : 'merged') : r.state === 'run' ? '…' : 'you';
 	}
 	return r.cost ? money(r.cost) : r.state === 'run' ? '…' : '';
 }
@@ -39,7 +41,7 @@ function pad(self: PipelineComponent, s: AgentSession, p: Pipeline, name: StepNa
 				${state === 'done' ? html`<ml-icon icon="check" size="xs"></ml-icon>` : ''}
 				${STEP_LABELS[name]}
 			</span>
-			<span class="psub">${padSub(name, r)}</span>
+			<span class="psub">${padSub(name, r, !!p.pr)}</span>
 		</button>
 	`;
 }
@@ -50,7 +52,12 @@ function who(self: PipelineComponent, s: AgentSession, p: Pipeline, name: StepNa
 		return html`<span class="who run">Studio · on this machine, free</span>`;
 	}
 	if (name === 'ship') {
-		return html`<span class="who you">You · merge or pull request</span>`;
+		const rules = self.pipelines.rules(s.id);
+		if (p.shippedBy) {
+			return html`<span class="who run">Studio · by the rule set “${p.shippedBy}”</span>`;
+		}
+		// Once shipped by a click, who would have shipped it no longer matters.
+		return rules && p.step !== 'done' ? html`<span class="who you" title=${rulesWords(rules)}>${rules.when === 'clean' ? 'Studio, when every check passed · else you' : 'You'} · rule set “${rules.name}”</span>` : html`<span class="who you">You · merge or pull request</span>`;
 	}
 	const step = name as ClaudeStep;
 	if (p.steps[step].state === 'skip') {
@@ -76,9 +83,13 @@ function who(self: PipelineComponent, s: AgentSession, p: Pipeline, name: StepNa
 function waiting(self: PipelineComponent, s: AgentSession, p: Pipeline, said = false) {
 	const pipes = self.pipelines;
 	const choices = p.reason === 'approve' ? (s.brief?.choices ?? []) : [];
+	// What shipping means here: the repository's rule set, when it has one.
+	const rules = p.reason === 'ship' ? pipes.rules(s.id) : null;
+	const held = rules ? pipes.held(s) : null;
+	const again = rules?.action === 'pr' && p.pr ? p.pr : null;
 	return html`
 		<div class="ask">
-			${said ? '' : html`<p>${p.note}</p>`}
+			${said && !p.note?.includes(' failed: ') ? '' : html`<p>${p.note}</p>`}
 			${choices.length
 				? html`<div class="acts">${choices.map((c) => html`<ml-button variant="outline" size="sm" title="Approve the plan with this answer" @ml:click=${() => void pipes.approve(s.id, c)}>${c}</ml-button>`)}</div>`
 				: ''}
@@ -87,7 +98,10 @@ function waiting(self: PipelineComponent, s: AgentSession, p: Pipeline, said = f
 					? html`<ml-button variant="primary" size="sm" @ml:click=${() => void pipes.approve(s.id)}>Approve plan</ml-button>
 						<span class="hint">Or write changes to the plan in the box below.</span>`
 					: p.reason === 'ship'
-						? html`<ml-button variant="primary" size="sm" @ml:click=${() => self.emit('merge')}><ml-icon slot="icon-start" icon="git-merge"></ml-icon>Merge…</ml-button>
+						? html`${rules
+								? html`<ml-button variant="primary" size="sm" title=${again ? 'Its pull request has this work already: the branch was pushed before it was checked' : rulesWords(rules)} @ml:click=${() => void pipes.ship(s.id)}><ml-icon slot="icon-start" icon=${rules.action === 'pr' ? 'git-pull-request' : 'git-merge'}></ml-icon>${again ? `Done · pull request #${again.id} has it` : pipes.shipWords(s.id)}</ml-button>`
+								: ''}
+							<ml-button variant=${rules ? 'outline' : 'primary'} size="sm" @ml:click=${() => self.emit('merge')}><ml-icon slot="icon-start" icon="git-merge"></ml-icon>Merge…</ml-button>
 							<ml-button variant="outline" size="sm" @ml:click=${() => self.emit('pr')}><ml-icon slot="icon-start" icon="git-pull-request"></ml-icon>Open a pull request…</ml-button>
 							<ml-button variant="outline" size="sm" @ml:click=${() => void self.agents.review(s)}><ml-icon slot="icon-start" icon="git-diff"></ml-icon>See the changes</ml-button>`
 						: p.reason === 'limit'
@@ -97,6 +111,14 @@ function waiting(self: PipelineComponent, s: AgentSession, p: Pipeline, said = f
 							: html`<ml-button variant="primary" size="sm" @ml:click=${() => void pipes.carryOn(s.id)}>Carry on</ml-button>
 								<ml-button variant="outline" size="sm" title="Go to its worktree, on the Changes tab" @ml:click=${() => void self.agents.review(s)}>Take over</ml-button>`}
 			</div>
+			${p.reason === 'ship'
+				? html`<p class="rules">
+						${rules
+							? html`${held ? html`<b>The rule set “${rules.name}” did not ship it by itself: </b>${held}` : html`<b>Rule set “${rules.name}”: </b>${rulesWords(rules)}`}`
+							: 'This repository has no ship rules: you pick each time.'}
+						<button class="link" @click=${() => self.repos.ask('settings', { settingsTab: 'ship' })}>${rules ? 'Change…' : 'Set its rules…'}</button>
+					</p>`
+				: ''}
 		</div>
 	`;
 }
@@ -199,6 +221,7 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 			${name === 'plan' && p.plan ? html`<div class="plan">${richText(p.plan, links, self.follow(s))}</div>` : ''}
 			${r.lines.length ? html`<ul>${r.lines.map((l) => html`<li>${l}</li>`)}</ul>` : ''}
 			${name === 'test' && p.tests && !p.tests.ok && p.tests.output ? html`<details><summary>What the tests printed</summary><pre>${p.tests.output}</pre></details>` : ''}
+			${name === 'ship' && p.pr ? html`<div class="acts"><ml-button variant="outline" size="sm" title=${p.pr.url} @ml:click=${() => void self.agents.follow(s, { kind: 'url', url: p.pr!.url })}><ml-icon slot="icon-start" icon="git-pull-request"></ml-icon>Pull request #${p.pr.id}</ml-button></div>` : ''}
 			${name === 'ship' && hasEvidence(p) ? evidence(self, s, p, here && p.waiting ? waiting(self, s, p, p.reason === 'ship') : '') : here && p.waiting ? waiting(self, s, p) : ''}
 			${running ? html`<div class="acts"><ml-button variant="outline" size="sm" @ml:click=${() => void self.pipelines.stop(s.id)}>Stop</ml-button></div>` : ''}
 			${p.step === 'done' ? '' : discard(self, s)}
@@ -503,6 +526,30 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 			font-size: 12px;
 			color: var(--ml-color-text-muted);
 		}
+		.rules {
+			margin: 0;
+			font-size: 12px;
+			line-height: 1.5;
+			color: var(--ml-color-text-muted);
+			overflow-wrap: anywhere;
+		}
+		.rules b {
+			font-weight: 600;
+			color: var(--ml-color-text-secondary);
+		}
+		.link {
+			all: unset;
+			margin-left: 4px;
+			color: var(--ml-color-text-link);
+			cursor: pointer;
+			border-radius: 4px;
+		}
+		.link:hover {
+			text-decoration: underline;
+		}
+		.link:focus-visible {
+			outline: 2px solid var(--ml-color-primary);
+		}
 		.foot {
 			display: flex;
 			justify-content: flex-end;
@@ -740,6 +787,7 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 export class PipelineComponent {
 	@Service(AgentsStore) readonly agents!: AgentsStore;
 	@Service(PipelineStore) readonly pipelines!: PipelineStore;
+	@Service(RepoStore) readonly repos!: RepoStore;
 
 	elementRef!: HTMLElement;
 	/** The session whose Discard is asking for a yes. */

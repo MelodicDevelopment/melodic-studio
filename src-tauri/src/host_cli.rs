@@ -890,7 +890,37 @@ fn pr_existing_of(g: &Git) -> Result<Option<PullRequest>> {
     Ok(parse_existing(&target, &host.web, &json))
 }
 
-/// Publish the pull request. Only ever called from the dialog's Create button.
+/// A task's pull request, as its ship rules made or found it (`pipeline_pr`).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippedPr {
+    #[serde(flatten)]
+    pub pr: PullRequest,
+    /// It was open already: the push before this is what updated it.
+    pub existed: bool,
+    /// The branch it asks to be merged into.
+    pub base: String,
+}
+
+/// The pull request of the branch checked out in `g`, for a task's ship rules: the one that is open
+/// already, else a new one. An empty `base` is the repository's default branch. This publishes; it is
+/// called from the Ship step's button, or by a rule set the user set to act by itself.
+pub(crate) fn pr_for(g: &Git, title: &str, body: &str, base: &str, draft: bool) -> Result<ShippedPr> {
+    let base = if base.is_empty() { pr_context_of(g)?.base } else { base.to_string() };
+    check_branch(&base)?;
+    if let Some(pr) = pr_existing_of(g)? {
+        // It only has the work once the branch is pushed, which a new one is refused without too.
+        let ctx = pr_context_of(g)?;
+        if !ctx.on_remote || ctx.unpushed > 0 {
+            return Err(AppError::msg(format!("Push {} first: the remote does not have all of its commits yet.", ctx.branch)));
+        }
+        return Ok(ShippedPr { pr, existed: true, base });
+    }
+    let pr = pr_create_of(g, title, body, &base, draft)?;
+    Ok(ShippedPr { pr, existed: false, base })
+}
+
+/// Publish the pull request. Called from the dialog's Create button, and for a task's ship rules (`pr_for`).
 fn pr_create_of(g: &Git, title: &str, body: &str, base: &str, draft: bool) -> Result<PullRequest> {
     let (host, target) = remote(g)?;
     let program = require(&target)?;
@@ -1857,6 +1887,8 @@ mod tests {
         let ctx = pr_context_of(&g).unwrap();
         assert_eq!(ctx, PrContext { branch: "issue/7-fix".into(), base: "main".into(), bases: vec!["main".into()], on_remote: false, unpushed: 2 });
         assert!(pr_create_of(&g, "Title", "", "main", false).is_err(), "a local path is not a host");
+        assert!(pr_for(&g, "Title", "", "", false).is_err(), "nor for a task's ship rules, whose empty base is the default branch");
+        assert!(pr_for(&g, "Title", "", "-x", false).is_err());
 
         let changes = pr_changes_of(&g, "main").unwrap();
         assert_eq!(changes.count, 2);

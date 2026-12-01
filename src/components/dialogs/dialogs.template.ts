@@ -244,7 +244,7 @@ export function dialogsTemplate(self: DialogsComponent) {
 			</div>
 		</ml-dialog>
 
-		<ml-dialog #settings style="--ml-dialog-max-width: 560px" @ml:open=${(e: Event) => e.target === e.currentTarget && self.openedSettings()}>
+		<ml-dialog #settings style="--ml-dialog-max-width: 640px" @ml:open=${(e: Event) => e.target === e.currentTarget && self.openedSettings()}>
 			<h3 slot="dialog-header">Settings</h3>
 			<div class="dlg settings">
 				<ml-tabs size="sm" variant="pills" value=${self.settingsTab} @ml:change=${(e: CustomEvent) => (self.settingsTab = e.detail.value as SettingsTab)}>
@@ -253,6 +253,7 @@ export function dialogsTemplate(self: DialogsComponent) {
 					<ml-tab slot="tab" value="accounts" label="Accounts"></ml-tab>
 					<ml-tab slot="tab" value="language-servers" label="Language servers"></ml-tab>
 					<ml-tab slot="tab" value="review" label="Review"></ml-tab>
+					<ml-tab slot="tab" value="ship" label="Ship"></ml-tab>
 				</ml-tabs>
 				<div class="pane" style=${self.settingsTab === 'general' ? '' : 'display: none'}>
 					<ml-select label="Appearance" .options=${THEMES} .value=${self.theme} @ml:change=${(e: CustomEvent) => self.pickTheme(e.detail.value as ThemeMode)}></ml-select>
@@ -293,6 +294,7 @@ export function dialogsTemplate(self: DialogsComponent) {
 				<div class="pane" style=${self.settingsTab === 'accounts' ? '' : 'display: none'}><ms-accounts .active=${self.settingsTab === 'accounts'}></ms-accounts></div>
 				<div class="pane" style=${self.settingsTab === 'language-servers' ? '' : 'display: none'}><ms-language-servers></ms-language-servers></div>
 				<div class="pane" style=${self.settingsTab === 'review' ? '' : 'display: none'}><ms-review-settings></ms-review-settings></div>
+				<div class="pane" style=${self.settingsTab === 'ship' ? '' : 'display: none'}><ms-ship-settings></ms-ship-settings></div>
 			</div>
 			<div slot="dialog-footer" class="foot">
 				<ml-button variant="primary" @ml:click=${() => void self.doneSettings()}>Done</ml-button>

@@ -99,6 +99,60 @@ fn clean_up(git: &Git, cwd: &str, branch: &str) -> Result<Cleaned> {
     Ok(done)
 }
 
+/// How a task's branch was merged for its ship rules (`pipeline_merge`).
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Merged {
+    pub into: String,
+    /// The commit `into` is at now.
+    pub head: String,
+    /// The checkout the merge was made in. None: `into` is checked out nowhere and was moved forward.
+    pub at: Option<String>,
+}
+
+/// Merge the branch of a task's worktree into `into` (empty: the main checkout's branch) where `into` is
+/// checked out, without switching any checkout. It may run with nobody watching, so it leaves nothing half
+/// done: a checkout with uncommitted changes is refused, and a merge that conflicts is taken back. A
+/// branch that is checked out nowhere is only moved forward, never merged into.
+fn merge_into(main: &Git, tree: &Git, into: &str) -> Result<Merged> {
+    let trees = worktree::entries(main)?;
+    let into = if into.is_empty() { trees.iter().find(|t| t.is_main).and_then(|t| t.branch.clone()).ok_or_else(|| AppError::msg("The main checkout is on no branch, so there is nothing to merge into"))? } else { into.to_string() };
+    crate::git::check_ref(&into)?;
+    let branch = crate::host_cli::current_branch(tree).ok_or_else(|| AppError::msg("The task's worktree is on no branch"))?;
+    crate::git::check_ref(&branch)?;
+    if branch == into {
+        return Err(AppError::msg(format!("{branch} cannot be merged into itself")));
+    }
+    if !tree.status()?.files.is_empty() {
+        return Err(AppError::msg("The task's worktree has uncommitted changes. Check it again first."));
+    }
+    let target = format!("refs/heads/{into}");
+    let Ok(was) = main.run(&["rev-parse", "--verify", "-q", &target]) else {
+        return Err(AppError::msg(format!("There is no local branch {into} to merge into")));
+    };
+    if let Some(holder) = trees.iter().find(|t| t.branch.as_deref() == Some(into.as_str())) {
+        let g = Git::at(&holder.path);
+        if !g.status()?.files.is_empty() {
+            return Err(AppError::msg(format!("{into} is checked out with uncommitted changes. Commit or stash them, then merge.")));
+        }
+        if let Err(e) = g.merge(&branch) {
+            let _ = g.run(&["merge", "--abort"]);
+            return Err(match e {
+                AppError::Conflict(paths) => AppError::msg(format!("{branch} does not merge into {into} cleanly: {} conflicted ({}). Nothing was changed; merge it by hand.", paths.len(), paths.iter().take(3).cloned().collect::<Vec<_>>().join(", "))),
+                other => other,
+            });
+        }
+        let head = g.run(&["rev-parse", "HEAD"])?.trim().to_string();
+        return Ok(Merged { into, head, at: Some(holder.path.clone()) });
+    }
+    let from = main.run(&["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")])?.trim().to_string();
+    if main.run(&["merge-base", "--is-ancestor", &target, &from]).is_err() {
+        return Err(AppError::msg(format!("{into} has commits {branch} does not, and it is checked out nowhere to merge them. Merge it by hand.")));
+    }
+    main.run(&["update-ref", "-m", "studio: a task shipped", &target, &from, was.trim()])?;
+    Ok(Merged { into, head: from, at: None })
+}
+
 /// A worktree of repository `id` that is not the main checkout: the only place a task's pipeline works.
 fn agent_tree(state: &State<'_, AppState>, id: &str, cwd: &str) -> Result<Git> {
     let (git, _) = main_repo(state, id)?;
@@ -266,6 +320,23 @@ pub async fn pipeline_clean(state: State<'_, AppState>, id: String, cwd: String,
     tauri::async_runtime::spawn_blocking(move || clean_up(&git, &cwd, &branch)).await.map_err(|e| AppError::msg(e.to_string()))?
 }
 
+/// Ship a task as a pull request: the one its branch already has, else a new one into `base` (empty: the
+/// default branch). This publishes. It is called from the Ship step's button, or by the repository's
+/// ship rules when the user set them to act by themselves.
+#[tauri::command]
+pub async fn pipeline_pr(state: State<'_, AppState>, id: String, cwd: String, title: String, body: String, base: String, draft: bool) -> Result<crate::host_cli::ShippedPr> {
+    let git = agent_tree(&state, &id, &cwd)?;
+    tauri::async_runtime::spawn_blocking(move || crate::host_cli::pr_for(&git, &title, &body, base.trim(), draft)).await.map_err(|e| AppError::msg(e.to_string()))?
+}
+
+/// Ship a task by merging its branch into `into` (empty: the main checkout's branch), where that is checked out.
+#[tauri::command]
+pub async fn pipeline_merge(state: State<'_, AppState>, id: String, cwd: String, into: String) -> Result<Merged> {
+    let (main, _) = main_repo(&state, &id)?;
+    let tree = agent_tree(&state, &id, &cwd)?;
+    tauri::async_runtime::spawn_blocking(move || merge_into(&main, &tree, into.trim())).await.map_err(|e| AppError::msg(e.to_string()))?
+}
+
 /// What a task's review covers: everything in its worktree since the commit it started from.
 #[tauri::command]
 pub async fn pipeline_review_diff(state: State<'_, AppState>, id: String, cwd: String, base: Option<String>) -> Result<ReviewDiff> {
@@ -319,6 +390,91 @@ mod tests {
         assert!(g.run(&["rev-parse", "--verify", "-q", "refs/heads/agent/x"]).is_err());
         let again = clean_up(&g, tree.to_str().unwrap(), "agent/x").unwrap();
         assert!(!again.removed_tree && !again.deleted_branch && again.deleted_remote.is_empty(), "nothing left to do");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A repository with one commit on `main` and a worktree on `agent/x` that adds `b.txt`.
+    fn with_task(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = scratch(name);
+        let (main, tree) = (root.join("main"), root.join("tree"));
+        std::fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+            git(&main, &["config", k, v]);
+        }
+        std::fs::write(main.join("a.txt"), "a\n").unwrap();
+        git(&main, &["add", "a.txt"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        git(&main, &["worktree", "add", "-q", "-b", "agent/x", tree.to_str().unwrap()]);
+        std::fs::write(tree.join("b.txt"), "b\n").unwrap();
+        git(&tree, &["add", "b.txt"]);
+        git(&tree, &["commit", "-q", "-m", "Add b"]);
+        (root, main, tree)
+    }
+
+    #[test]
+    fn merges_a_task_where_its_target_is_checked_out() {
+        let (root, main, tree) = with_task("merge");
+        let (g, t) = (Git::at(&main), Git::at(&tree));
+        assert!(merge_into(&g, &t, "agent/x").is_err(), "not into itself");
+        assert!(merge_into(&g, &t, "nope").is_err(), "no such branch");
+        assert!(merge_into(&g, &t, "-x").is_err());
+        // The target checkout has work in progress: left alone.
+        std::fs::write(main.join("a.txt"), "mine\n").unwrap();
+        assert!(merge_into(&g, &t, "").unwrap_err().to_string().contains("uncommitted"));
+        assert!(!main.join("b.txt").exists());
+        git(&main, &["checkout", "-q", "a.txt"]);
+        // The task's own worktree has work nothing checked: refused too.
+        std::fs::write(tree.join("late.txt"), "late\n").unwrap();
+        assert!(merge_into(&g, &t, "main").unwrap_err().to_string().contains("worktree has uncommitted"));
+        std::fs::remove_file(tree.join("late.txt")).unwrap();
+        // An empty target is the main checkout's branch.
+        let done = merge_into(&g, &t, "").unwrap();
+        assert_eq!(done.into, "main");
+        assert!(crate::paths::same(done.at.as_deref().unwrap(), main.to_str().unwrap()));
+        assert!(main.join("b.txt").exists());
+        assert_eq!(done.head, g.run(&["rev-parse", "HEAD"]).unwrap().trim());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_merge_that_conflicts_is_taken_back() {
+        let (root, main, tree) = with_task("conflict");
+        std::fs::write(main.join("b.txt"), "theirs\n").unwrap();
+        git(&main, &["add", "b.txt"]);
+        git(&main, &["commit", "-q", "-m", "Another b"]);
+        let (g, t) = (Git::at(&main), Git::at(&tree));
+        let before = g.run(&["rev-parse", "HEAD"]).unwrap();
+        let said = merge_into(&g, &t, "main").unwrap_err().to_string();
+        assert!(said.contains("does not merge into main cleanly") && said.contains("b.txt"), "{said}");
+        assert_eq!(g.run(&["rev-parse", "HEAD"]).unwrap(), before);
+        assert!(g.status().unwrap().files.is_empty(), "no merge left half done");
+        assert!(g.run(&["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_target_checked_out_nowhere_only_moves_forward() {
+        let (root, main, tree) = with_task("forward");
+        git(&main, &["branch", "release"]);
+        let (g, t) = (Git::at(&main), Git::at(&tree));
+        let done = merge_into(&g, &t, "release").unwrap();
+        assert!(done.at.is_none());
+        assert_eq!(done.head, t.run(&["rev-parse", "HEAD"]).unwrap().trim());
+        assert_eq!(g.run(&["rev-parse", "release"]).unwrap().trim(), done.head);
+        // One that has gone its own way cannot be merged into without a checkout.
+        git(&main, &["branch", "other", "main"]);
+        git(&main, &["checkout", "-q", "other"]);
+        std::fs::write(main.join("c.txt"), "c\n").unwrap();
+        git(&main, &["add", "c.txt"]);
+        git(&main, &["commit", "-q", "-m", "c"]);
+        git(&main, &["checkout", "-q", "main"]);
+        std::fs::write(tree.join("d.txt"), "d\n").unwrap();
+        git(&tree, &["add", "d.txt"]);
+        git(&tree, &["commit", "-q", "-m", "d"]);
+        let was = g.run(&["rev-parse", "other"]).unwrap();
+        assert!(merge_into(&g, &t, "other").unwrap_err().to_string().contains("checked out nowhere"));
+        assert_eq!(g.run(&["rev-parse", "other"]).unwrap(), was);
         let _ = std::fs::remove_dir_all(&root);
     }
 

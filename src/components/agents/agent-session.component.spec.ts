@@ -231,7 +231,9 @@ describe('with no session open', () => {
 		const el = await pane(null, [session({ review: true })]);
 		await press(button(el, 'Open'));
 		expect(find(el, 'h2')!.textContent).toBe('Add a shuffle button to the player');
-		await press(find(el, '[aria-label="Back to all agents"]'));
+		// The last thing in the header, where a close button is looked for.
+		expect(all(el, '.head ml-button').at(-1)).toBe(find(el, '.head [aria-label="Close"]'));
+		await press(find(el, '.head [aria-label="Close"]'));
 		expect(agents.selectedId()).toBeNull();
 		expect(read(el)).toContain('Needs you · 1');
 	});

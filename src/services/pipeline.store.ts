@@ -7,7 +7,9 @@
  * (`pipeline.rs`); Review is a one-shot read-only Claude question over the worktree's diff since the task
  * started; Test runs the project's own test targets in the worktree, on this machine. When the review has
  * nothing that blocks and every test passes, it waits for the user to ship. After `MAX_FIXES` fixes that
- * did not get there, it stops and asks. Nothing is merged into another branch by any of this.
+ * did not get there, it stops and asks. Nothing is merged into another branch by any of this, except by
+ * the repository's ship rule set (`shared/ship.ts`, `ship` below): on the user's click, or by itself when
+ * the user set it so and the evidence is clean.
  *
  * Every step is a plain awaitable method, so a script can drive it the way the buttons do.
  */
@@ -21,7 +23,9 @@ import { PLAN_TOOLS, pipelineCodePrompt, pipelineFixPrompt, pipelinePlanPrompt, 
 import { ReviewService, UnreadableReview, silentPasses } from './review.service';
 import { passName } from '../shared/review';
 import { afterChecks, blocking, worthFixing, combineTests, commitMessage, kindOf, modelFor, newPipeline, roundOf, withStep, type Checked, type ClaudeStep, type Pipeline, type ReviewHow, type StepName, type WaitReason, type WorkKind } from '../shared/pipeline';
-import { shipNote } from '../shared/evidence';
+import { evidenceOf, shipNote, type Evidence } from '../shared/evidence';
+import { actionWords, holdsShip, prBody, prTitle, prWords, type ShipRules } from '../shared/ship';
+import { ShipStore } from './ship.store';
 import type { Attachment } from './agent-images';
 import { samePath } from './agent-paths';
 
@@ -55,6 +59,8 @@ export class PipelineStore {
 	private readonly _halts = new Map<string, number>();
 	/** Tasks being given up: what their stopping says is not news to the user who is throwing them away. */
 	private readonly _discarding = new Set<string>();
+	/** Tasks being shipped right now: a second click, or the rules and a click together, do it once. */
+	private readonly _shipping = new Set<string>();
 
 	/**
 	 * Each task's worktree as it was when last looked at (`look`): its commit and how many uncommitted changes.
@@ -420,8 +426,11 @@ export class PipelineStore {
 		const next = afterChecks(p);
 		if (next === 'ship') {
 			this.patch(id, (x) => withStep(x, 'fix', { state: x.fixes ? 'done' : x.steps.fix.state === 'skip' ? 'skip' : 'next' }));
-			this.wait(id, shipNote(p), 'ship', 'ship');
+			const rules = this.rules(id);
+			const next = !rules ? undefined : rules.action === 'pr' && p.pr ? `Pull request #${p.pr.id} has it already.` : rules.when === 'clean' ? `The rule set “${rules.name}” ships it when nothing is left unchecked.` : `${actionWords(rules)}.`;
+			this.wait(id, shipNote(p, next), 'ship', 'ship');
 			void this.look(id, true);
+			void this.shipAlone(id);
 			return;
 		}
 		if (next === 'ask') {
@@ -487,6 +496,99 @@ export class PipelineStore {
 		void this.agents.checkWork(id); // the language servers look at what is there now, too
 		await this.review(id);
 		await this.look(id, true);
+	}
+
+	// ---- shipping by the repository's rules ---------------------------------------------
+
+	/** What shipping means in a task's repository (`ShipStore`), or null: the user picks each time, as before. */
+	rules(id: string): ShipRules | null {
+		return Injector.get(ShipStore).rulesFor(this.session(id)?.repoId);
+	}
+
+	/** The evidence for a task's change as it stands now: what the Ship step shows, and what its rules judge by. */
+	evidence(s: AgentSession): Evidence {
+		return evidenceOf({ pipeline: s.pipeline!, check: s.check, checksOn: this.agents.checksOn(), tree: this.trees()[s.id] ?? null });
+	}
+
+	/**
+	 * Ship a task the way its repository's rule set says, from its own worktree and without moving the
+	 * window anywhere: a pull request for its branch (`pipeline_pr`; the one it already has when there is
+	 * one), or a merge into the rule set's branch followed by the cleanup (`pipeline_merge`). `by` is who
+	 * started it: the user's click on the Ship step, or the rules themselves (`shipAlone`). False when it
+	 * did not ship; the task then waits at Ship again and says why.
+	 */
+	async ship(id: string, by: 'you' | 'rules' = 'you'): Promise<boolean> {
+		const s = this.session(id);
+		const p = s?.pipeline;
+		const rules = this.rules(id);
+		if (!s || !p || !rules || p.step !== 'ship' || !p.waiting || p.reason !== 'ship' || !s.isolated || s.status === 'running' || this._shipping.has(id)) {
+			return false;
+		}
+		this._shipping.add(id);
+		const doing = rules.action === 'pr' ? 'Opening the pull request' : `Merging into ${rules.into || 'the main branch'}`;
+		// Read before the step stops waiting: what the pull request says was checked is what the user saw.
+		const body = prBody(s.brief?.did ?? '', this.evidence(s));
+		this.patch(id, (x) => withStep({ ...x, waiting: false, note: null, reason: null }, 'ship', { state: 'run', summary: `${doing}…` }));
+		const shipped = (summary: string, more: Partial<Pipeline> = {}): void => {
+			this.patch(id, (x) => withStep({ ...x, ...more, shippedBy: by === 'rules' ? rules.name : null }, 'ship', { state: 'done', summary: by === 'rules' ? `${summary} Done by the rule set “${rules.name}”, without a click.` : summary }));
+			this.agents.markDone(id);
+			if (by === 'rules' || !this.onScreen(s)) {
+				this.toast.success(`${nameOf(s)} shipped`, summary);
+			}
+		};
+		try {
+			if (rules.action === 'pr') {
+				const { existed, ...pr } = await this.backend.pipelinePr(s.repoId, s.cwd, prTitle(s.brief?.title || nameOf(s)), body, rules.into, rules.draft);
+				shipped(prWords(pr, existed), { pr });
+			} else {
+				const merged = await this.backend.pipelineMerge(s.repoId, s.cwd, rules.into);
+				shipped(`Merged into ${merged.into}.`);
+				await this.cleanUp(id, 'merged');
+			}
+			return true;
+		} catch (e) {
+			this.patch(id, (x) => withStep(x, 'ship', { summary: '' }));
+			this.wait(id, `${doing} failed: ${asAppError(e).message.slice(0, 300)}`, 'ship', 'ship');
+			return false;
+		} finally {
+			this._shipping.delete(id);
+		}
+	}
+
+	/**
+	 * A task has reached Ship in a repository whose rule set acts by itself: ship it, when the evidence is
+	 * clean (`holdsShip`). The language servers are asked about the work as it was just committed first,
+	 * since their earlier answer may be about the turn before. Anything short of "every check passed"
+	 * leaves it waiting for the user, which the Ship step says.
+	 */
+	private async shipAlone(id: string): Promise<void> {
+		if (this.rules(id)?.when !== 'clean') {
+			return;
+		}
+		const halts = this.halts(id);
+		await this.agents.checkWork(id);
+		await this.look(id, true);
+		const s = this.session(id);
+		const p = s?.pipeline;
+		// The rule set may have changed meanwhile, the user may have clicked, or stopped it.
+		if (!s || !p || p.step !== 'ship' || !p.waiting || p.reason !== 'ship' || halts !== this.halts(id) || this.rules(id)?.when !== 'clean') {
+			return;
+		}
+		if (holdsShip(this.evidence(s), s.brief?.needs) === null) {
+			await this.ship(id, 'rules');
+		}
+	}
+
+	/** Why a task waiting at Ship was not shipped by its rules, for the Ship step to say; null when its rules do not act by themselves. */
+	held(s: AgentSession): string | null {
+		const rules = this.rules(s.id);
+		return rules?.when === 'clean' && s.pipeline ? holdsShip(this.evidence(s), s.brief?.needs) : null;
+	}
+
+	/** The words on the rule set's button for a task, or null without a rule set. */
+	shipWords(id: string): string | null {
+		const rules = this.rules(id);
+		return rules ? actionWords(rules) : null;
 	}
 
 	/** At the fix limit: allow one more fix. */
