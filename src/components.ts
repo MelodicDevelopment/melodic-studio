@@ -51,6 +51,7 @@ import './components/agents/claude-control.component';
 import './components/agents/overview.component';
 import './components/agents/pipeline.component';
 import './components/agents/agent-session.component';
+import './components/agents/mark-done.component';
 import './components/investigate/investigation.component';
 import './components/investigate/replay.component';
 import './components/investigate/investigate-start.component';

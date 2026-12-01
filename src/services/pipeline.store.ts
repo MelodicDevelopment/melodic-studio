@@ -38,6 +38,9 @@ const MAX_TEST_TARGETS = 4;
 /** A task's worktree is not looked at again sooner than this, however often its evidence is drawn. */
 const LOOK_EVERY_MS = 5000;
 
+/** The toast's title once a task's leftovers are gone, by why they went. */
+const CLEANED = { merged: 'Merged and cleaned up', discarded: 'Task discarded', done: 'Done and cleaned up' } as const;
+
 @Injectable()
 export class PipelineStore {
 	private _hooked = false;
@@ -494,12 +497,13 @@ export class PipelineStore {
 
 	/**
 	 * Remove what a task left behind: its worktree (anything uncommitted in it included), its branch, and the
-	 * copy of the branch it pushed. After a merge (`merged`) or when the user gives the task up (`discarded`).
-	 * The session stays, as a record of what was done.
+	 * copy of the branch it pushed. After a merge (`merged`), when the user gives the task up (`discarded`), or
+	 * when they mark it done and tick the box for it (`done`, any session with a worktree of its own, not only a
+	 * pipeline's). The session stays, as a record of what was done.
 	 */
-	async cleanUp(id: string, why: 'merged' | 'discarded'): Promise<boolean> {
+	async cleanUp(id: string, why: 'merged' | 'discarded' | 'done'): Promise<boolean> {
 		const s = this.session(id);
-		if (!s?.pipeline || !s.isolated || !s.branch) {
+		if ((!s?.pipeline && why !== 'done') || !s?.isolated || !s.branch) {
 			return false;
 		}
 		const repos = Injector.get(RepoStore);
@@ -510,7 +514,7 @@ export class PipelineStore {
 			const done = await this.backend.pipelineClean(s.repoId, s.cwd, s.branch);
 			const gone = [done.removedTree ? 'its worktree' : '', done.deletedBranch ? s.branch : '', ...done.deletedRemote].filter(Boolean);
 			if (gone.length) {
-				this.toast.success(why === 'merged' ? 'Merged and cleaned up' : 'Task discarded', `Removed ${gone.join(', ')}.`);
+				this.toast.success(CLEANED[why], `Removed ${gone.join(', ')}.`);
 			}
 			if (done.problems.length) {
 				this.toast.warning('Not everything was cleaned up', done.problems.join(' ').slice(0, 400));

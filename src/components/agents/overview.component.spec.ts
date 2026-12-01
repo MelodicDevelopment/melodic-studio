@@ -408,11 +408,17 @@ describe('a card', () => {
 		expect(button(el, 'Stop')).toBeNull();
 	});
 
-	test('Mark done settles it without touching its worktree or branch', async () => {
+	test('Mark done, with the cleanup box unticked, settles it without touching its worktree or branch', async () => {
 		seed([session({ review: true, unread: true, brief: { title: 'Queue', did: 'Done.', needs: 'Merge it?', choices: ['Yes'] } })]);
 		const el = await page();
+		agents.setCleanupOnDone(false);
 		const before = w.calls.length;
 		await press(button(el, 'Mark done'));
+		await settle();
+		expect(agents.doneAsking()?.id).toBe('s1');
+		expect(agents.get('s1')).toMatchObject({ review: true }); // nothing until the dialog says so
+		agents.markDone('s1'); // what the dialog does with the box unticked (its own spec presses it)
+		await settle();
 		expect(agents.get('s1')).toMatchObject({ review: false, unread: false, brief: { needs: null, choices: [] } });
 		const s = sections(el);
 		expect(s['Needs you']).toBeUndefined();

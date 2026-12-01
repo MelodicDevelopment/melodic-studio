@@ -269,16 +269,31 @@ describe('the header of a task', () => {
 		expect(button(el, 'Mark done')).not.toBeNull();
 	});
 
-	test('Mark done settles it and leaves its worktree and branch alone', async () => {
+	test('Mark done on a task with a worktree of its own asks first (ms-mark-done), and changes nothing yet', async () => {
 		trees[1].changes = 3;
-		const el = await pane(session({ review: true, brief: { ...BRIEF, needs: 'Which icon?', choices: ['The old one'] } }));
+		const el = await pane(session({ review: true }));
 		const before = w.calls.length;
 		await press(button(el, 'Mark done'));
+		expect(agents.doneAsking()).toMatchObject({ id: 's1', tree: { path: TREE, changes: 3 }, known: true });
+		expect(agents.get('s1')).toMatchObject({ review: true });
+		expect(w.calls.slice(before).map((c) => c.cmd).filter((c) => /worktree_remove|pipeline_clean/.test(c))).toEqual([]);
+	});
+
+	test('Mark done, unticked, settles it and leaves its worktree and branch alone', async () => {
+		trees[1].changes = 3;
+		localStorage.setItem('studio.agents.done-cleanup', 'off');
+		const el = await pane(session({ review: true, brief: { ...BRIEF, needs: 'Which icon?', choices: ['The old one'] } }));
+		const dialog = await mount('ms-mark-done');
+		agents.setCleanupOnDone(false);
+		const before = w.calls.length;
+		await press(button(el, 'Mark done'));
+		await settle();
+		await press(button(dialog, 'Mark done'));
 		expect(agents.get('s1')).toMatchObject({ review: false, brief: { needs: null, choices: [] } });
 		expect(button(el, 'Mark done')).toBeNull();
 		expect(button(el, 'The old one')).toBeNull();
 		expect(statusLine(el)).toContain('Finished');
-		expect(w.calls.slice(before).map((c) => c.cmd)).not.toContain('worktree_remove');
+		expect(w.calls.slice(before).map((c) => c.cmd).filter((c) => /worktree_remove|pipeline_clean/.test(c))).toEqual([]);
 	});
 
 	test('while it works, nothing can be reviewed or merged', async () => {

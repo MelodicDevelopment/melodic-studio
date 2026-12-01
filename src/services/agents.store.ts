@@ -162,6 +162,7 @@ const CHECK_KEY = 'studio.agents.check';
 const REVIEW_KEY = 'studio.agents.review';
 /** The Merge dialog's "delete the worktree and branch afterwards" box, as the user last left it. */
 const CLEANUP_KEY = 'studio.agents.merge-cleanup';
+const DONE_CLEANUP_KEY = 'studio.agents.done-cleanup';
 
 /** The state of one investigation. `summary` and everything in `approval` and `report` come from the program or from Claude: text only. */
 export interface Investigation {
@@ -509,9 +510,9 @@ function toolNames(rules: string[]): string[] {
 	return [...new Set(rules.map((r) => r.replace(/\(.*$/, '')))];
 }
 
-function readCleanupSetting(): boolean {
+function readCleanupSetting(key = CLEANUP_KEY): boolean {
 	try {
-		return localStorage.getItem(CLEANUP_KEY) !== 'off';
+		return localStorage.getItem(key) !== 'off';
 	} catch {
 		return true;
 	}
@@ -709,6 +710,38 @@ export class AgentsStore {
 					this.landed.forEach((hook) => hook(s.id));
 				}
 			}
+		}
+	}
+
+	/**
+	 * The Mark done button. A session with a branch of its own asks first (`ms-mark-done`), with a box to
+	 * delete what it left behind; anything else is marked done at once.
+	 */
+	async askDone(id: string): Promise<void> {
+		const s = this.find(id);
+		if (!s?.isolated || !s.branch) {
+			this.markDone(id);
+			return;
+		}
+		// What the dialog warns of (uncommitted changes, commits in no main branch) comes from its worktree as it is now.
+		const trees = await this.backend.worktrees(s.repoId).catch(() => null);
+		const tree = trees?.find((w) => !w.isMain && samePath(w.path, s.cwd)) ?? null;
+		this.doneAsking.set({ id, tree, known: !!trees });
+		Injector.get(DialogService).open('mark-done' as Parameters<DialogService['open']>[0]);
+	}
+
+	/** The session Mark done is asking about (`askDone`), and its worktree when there still is one (`known` false: the list could not be read). */
+	readonly doneAsking = signal<{ id: string; tree: Worktree | null; known: boolean } | null>(null);
+
+	/** The Mark done dialog's cleanup box, remembered from one time to the next. */
+	readonly cleanupOnDone = signal(readCleanupSetting(DONE_CLEANUP_KEY));
+
+	setCleanupOnDone(on: boolean): void {
+		this.cleanupOnDone.set(on);
+		try {
+			localStorage.setItem(DONE_CLEANUP_KEY, on ? 'on' : 'off');
+		} catch {
+			/* private mode: it holds for this run */
 		}
 	}
 

@@ -399,9 +399,15 @@ describe('at the fix limit', () => {
 		expect(pipeline().waiting).toBe(true);
 	});
 
-	test('Mark done ends it where it is: nothing is deleted', async () => {
+	test('Mark done asks first; unticked, it ends it where it is: nothing is deleted', async () => {
 		const el = await track(stuck());
+		agents.setCleanupOnDone(false);
 		await press(button(el, 'Mark done'));
+		await settle();
+		expect(agents.doneAsking()?.id).toBe('s1');
+		expect(pipeline().waiting).toBe(true);
+		agents.markDone('s1'); // what the dialog does with the box unticked (its own spec presses it)
+		await settle();
 		expect(pipeline()).toMatchObject({ step: 'done', waiting: false, note: null });
 		expect(w.sent('pipeline_clean')).toEqual([]);
 		expect(button(el, 'One more round')).toBeNull();

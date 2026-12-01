@@ -93,7 +93,7 @@ function waiting(self: PipelineComponent, s: AgentSession, p: Pipeline, said = f
 						: p.reason === 'limit'
 							? html`<ml-button variant="primary" size="sm" @ml:click=${() => void pipes.oneMoreRound(s.id)}>One more round</ml-button>
 								<ml-button variant="outline" size="sm" title="Go to its worktree, on the Changes tab" @ml:click=${() => void self.agents.review(s)}>Take over</ml-button>
-								<ml-button variant="ghost" size="sm" title="It needs nothing more. Its worktree and branch stay." @ml:click=${() => self.agents.markDone(s.id)}>Mark done</ml-button>`
+								<ml-button variant="ghost" size="sm" title="It needs nothing more. Its worktree and branch can go too." @ml:click=${() => void self.agents.askDone(s.id)}>Mark done</ml-button>`
 							: html`<ml-button variant="primary" size="sm" @ml:click=${() => void pipes.carryOn(s.id)}>Carry on</ml-button>
 								<ml-button variant="outline" size="sm" title="Go to its worktree, on the Changes tab" @ml:click=${() => void self.agents.review(s)}>Take over</ml-button>`}
 			</div>

@@ -268,6 +268,7 @@ export function appTemplate(self: AppComponent) {
 		<ms-host-work></ms-host-work>
 		<ms-investigate-start></ms-investigate-start>
 		<ms-review-miss></ms-review-miss>
+		<ms-mark-done></ms-mark-done>
 		<ms-go-to></ms-go-to>
 	`;
 }

@@ -201,7 +201,7 @@ function sessionCard(self: AgentsOverviewComponent, e: Entry & { session: AgentS
 						${links}
 						${canReply ? html`<ml-button variant="outline" size="sm" title="Answer it from here" @ml:click=${() => self.startReply(s)}>Reply…</ml-button>` : ''}
 						${running ? html`<ml-button variant="outline" size="sm" @ml:click=${() => void self.agents.stop(s.id)}>Stop</ml-button>` : ''}
-						${(s.review || s.unread || s.brief?.needs) && !running ? html`<ml-button variant="ghost" size="sm" title="It needs nothing more from you. Its worktree and branch stay." @ml:click=${() => self.agents.markDone(s.id)}>Mark done</ml-button>` : ''}
+						${(s.review || s.unread || s.brief?.needs) && !running ? html`<ml-button variant="ghost" size="sm" title="It needs nothing more from you. Its worktree and branch can go too." @ml:click=${() => void self.agents.askDone(s.id)}>Mark done</ml-button>` : ''}
 						<span class="grow"></span>
 						<ml-button variant="ghost" size="sm" @ml:click=${() => self.open(s)}>Open<ml-icon slot="icon-end" icon="arrow-right" size="xs"></ml-icon></ml-button>
 					</div>
