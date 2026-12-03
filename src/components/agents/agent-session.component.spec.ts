@@ -897,6 +897,16 @@ describe('a task with a pipeline', () => {
 	const planning = (): AgentSession => session({ task: 'Add a shuffle button to the player', pipeline: withStep({ ...newPipeline('bug'), waiting: true, note: 'Approve the plan to start coding.', reason: 'approve' }, 'plan', { state: 'you' }) });
 	const shipping = (): AgentSession => session({ task: 'Add a shuffle button to the player', pipeline: withStep({ ...newPipeline('bug'), step: 'ship', waiting: true, note: 'Every check passes. Merge it or open a pull request.', reason: 'ship' }, 'ship', { state: 'you' }) });
 
+	test('once taken over it reads as an open-ended task, with what the pipeline did folded under it', async () => {
+		const s = shipping();
+		const el = await pane({ ...s, pipeline: null, tookOver: s.pipeline });
+		const was = find(el, 'details.was')!;
+		expect(read(find(was, 'summary')!)).toBe('Ran as a bug pipeline until you took it over at Ship');
+		expect(find(was, 'ms-pipeline')).not.toBeNull();
+		expect(find(el, 'dl.brief')).not.toBeNull();
+		expect(find(el, 'ml-select.model')).not.toBeNull();
+	});
+
 	test('has its track where the brief would be', async () => {
 		const el = await pane(planning());
 		expect(find(el, 'ms-pipeline')).not.toBeNull();

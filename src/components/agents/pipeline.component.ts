@@ -57,7 +57,7 @@ function who(self: PipelineComponent, s: AgentSession, p: Pipeline, name: StepNa
 			return html`<span class="who run">Studio · by the rule set “${p.shippedBy}”</span>`;
 		}
 		// Once shipped by a click, who would have shipped it no longer matters.
-		return rules && p.step !== 'done' ? html`<span class="who you" title=${rulesWords(rules)}>${rules.when === 'clean' ? 'Studio, when every check passed · else you' : 'You'} · rule set “${rules.name}”</span>` : html`<span class="who you">You · merge or pull request</span>`;
+		return rules && p.step !== 'done' && s.pipeline ? html`<span class="who you" title=${rulesWords(rules)}>${rules.when === 'clean' ? 'Studio, when every check passed · else you' : 'You'} · rule set “${rules.name}”</span>` : html`<span class="who you">You · merge or pull request</span>`;
 	}
 	const step = name as ClaudeStep;
 	if (p.steps[step].state === 'skip') {
@@ -69,7 +69,7 @@ function who(self: PipelineComponent, s: AgentSession, p: Pipeline, name: StepNa
 		<span class="who ai">
 			<label for="model-${step}">Claude</label>
 			<span class="pick">
-				<select id="model-${step}" .value=${model} ?disabled=${p.step === 'done'} title=${changed ? `Changed from ${DEFAULT_MODELS[step]} for this task` : 'The model for this step of this task'} @change=${(e: Event) => self.pipelines.setModel(s.id, step, (e.target as HTMLSelectElement).value)}>
+				<select id="model-${step}" .value=${model} ?disabled=${p.step === 'done' || !s.pipeline} title=${changed ? `Changed from ${DEFAULT_MODELS[step]} for this task` : 'The model for this step of this task'} @change=${(e: Event) => self.pipelines.setModel(s.id, step, (e.target as HTMLSelectElement).value)}>
 					${MODELS.map((m) => html`<option value=${m.id} ?selected=${m.id === model}>${m.name}</option>`)}
 				</select>
 				<ml-icon icon="caret-down" size="xs"></ml-icon>
@@ -106,10 +106,10 @@ function waiting(self: PipelineComponent, s: AgentSession, p: Pipeline, said = f
 							<ml-button variant="outline" size="sm" @ml:click=${() => void self.agents.review(s)}><ml-icon slot="icon-start" icon="git-diff"></ml-icon>See the changes</ml-button>`
 						: p.reason === 'limit'
 							? html`<ml-button variant="primary" size="sm" @ml:click=${() => void pipes.oneMoreRound(s.id)}>One more round</ml-button>
-								<ml-button variant="outline" size="sm" title="Go to its worktree, on the Changes tab" @ml:click=${() => void self.agents.review(s)}>Take over</ml-button>
+								<ml-button variant="outline" size="sm" title="Carry on yourself, as an open-ended conversation" @ml:click=${() => self.ask(s.id, 'take')}>Take over…</ml-button>
 								<ml-button variant="ghost" size="sm" title="It needs nothing more. Its worktree and branch can go too." @ml:click=${() => void self.agents.askDone(s.id)}>Mark done</ml-button>`
 							: html`<ml-button variant="primary" size="sm" @ml:click=${() => void pipes.carryOn(s.id)}>Carry on</ml-button>
-								<ml-button variant="outline" size="sm" title="Go to its worktree, on the Changes tab" @ml:click=${() => void self.agents.review(s)}>Take over</ml-button>`}
+								<ml-button variant="outline" size="sm" title="Carry on yourself, as an open-ended conversation" @ml:click=${() => self.ask(s.id, 'take')}>Take over…</ml-button>`}
 			</div>
 			${p.reason === 'ship'
 				? html`<p class="rules">
@@ -123,17 +123,40 @@ function waiting(self: PipelineComponent, s: AgentSession, p: Pipeline, said = f
 	`;
 }
 
-/** Give the task up: an inline yes/no, since it deletes the worktree and the branch. */
-function discard(self: PipelineComponent, s: AgentSession) {
-	if (self.discarding !== s.id) {
-		return html`<div class="foot"><button class="discard" @click=${() => (self.discarding = s.id)}>Discard task…</button></div>`;
+/**
+ * Under every step until the task is done: take it over, or give it up. Each asks inline first: one cannot
+ * be undone, the other deletes the worktree and the branch. `offered`: what it waits with has Take over already.
+ */
+function foot(self: PipelineComponent, s: AgentSession, offered: boolean) {
+	const asking = self.asking?.id === s.id ? self.asking.what : null;
+	if (!asking) {
+		return html`<div class="foot">
+			${offered ? '' : html`<button class="quiet" title="Carry on yourself, as an open-ended conversation" @click=${() => self.ask(s.id, 'take')}>Take over…</button>`}
+			<button class="quiet discard" @click=${() => self.ask(s.id, 'discard')}>Discard task…</button>
+		</div>`;
+	}
+	if (asking === 'take') {
+		return html`
+			<div class="confirm take">
+				<p>
+					Carry on with this as an open-ended conversation? Studio stops committing, reviewing, testing and shipping it: you say what happens next, and merge or open the pull request yourself.
+					${s.status === 'running' ? ' What Claude is doing now carries on as its next reply.' : ''} The worktree, the branch and the conversation stay until its work is merged, as now, and what the pipeline did so far is kept to read. It cannot be made a
+					pipeline again.
+				</p>
+				<div class="acts">
+					<ml-button variant="primary" size="sm" @ml:click=${() => ((self.asking = null), self.pipelines.takeOver(s.id))}>Take over</ml-button>
+					<ml-button variant="outline" size="sm" title="Go to its worktree, on the Changes tab. The pipeline stays." @ml:click=${() => ((self.asking = null), void self.agents.review(s))}><ml-icon slot="icon-start" icon="git-diff"></ml-icon>See the changes</ml-button>
+					<ml-button variant="ghost" size="sm" @ml:click=${() => (self.asking = null)}>Keep the pipeline</ml-button>
+				</div>
+			</div>
+		`;
 	}
 	return html`
 		<div class="confirm">
 			<p>Stop it and delete its worktree and the branch <b>${s.branch ?? ''}</b>, here and on the remote? Nothing is merged, and work that is not merged is lost.</p>
 			<div class="acts">
-				<ml-button variant="danger" size="sm" @ml:click=${() => ((self.discarding = null), void self.pipelines.discard(s.id))}>Discard</ml-button>
-				<ml-button variant="ghost" size="sm" @ml:click=${() => (self.discarding = null)}>Keep it</ml-button>
+				<ml-button variant="danger" size="sm" @ml:click=${() => ((self.asking = null), void self.pipelines.discard(s.id))}>Discard</ml-button>
+				<ml-button variant="ghost" size="sm" @ml:click=${() => (self.asking = null)}>Keep it</ml-button>
 			</div>
 		</div>
 	`;
@@ -175,7 +198,7 @@ function proof(self: PipelineComponent, s: AgentSession, x: Proof) {
  * buttons are never scrolled away by what proves them.
  */
 function evidence(self: PipelineComponent, s: AgentSession, p: Pipeline, ask: unknown) {
-	const e: Evidence = evidenceOf({ pipeline: p, check: s.check, checksOn: self.agents.checksOn(), tree: self.pipelines.trees()[s.id] ?? null });
+	const e: Evidence = evidenceOf({ pipeline: p, check: s.check, checksOn: self.agents.checksOn(), tree: s.pipeline ? (self.pipelines.trees()[s.id] ?? null) : null });
 	return html`
 		<div class="ev ${e.mark}">
 			<div class="verdict">
@@ -202,8 +225,10 @@ function evidence(self: PipelineComponent, s: AgentSession, p: Pipeline, ask: un
 
 function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: StepName) {
 	const r = p.steps[name];
+	// A record of a pipeline the user took over shows what it did; nothing in it waits, runs or can be pressed.
+	const live = !!s.pipeline;
 	const here = p.step === name;
-	const running = here && !p.waiting && (r.state === 'run' || s.status === 'running');
+	const running = live && here && !p.waiting && (r.state === 'run' || s.status === 'running');
 	const links = { files: false, commits: false, root: s.cwd };
 	return html`
 		<section class="detail">
@@ -222,9 +247,10 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 			${r.lines.length ? html`<ul>${r.lines.map((l) => html`<li>${l}</li>`)}</ul>` : ''}
 			${name === 'test' && p.tests && !p.tests.ok && p.tests.output ? html`<details><summary>What the tests printed</summary><pre>${p.tests.output}</pre></details>` : ''}
 			${name === 'ship' && p.pr ? html`<div class="acts"><ml-button variant="outline" size="sm" title=${p.pr.url} @ml:click=${() => void self.agents.follow(s, { kind: 'url', url: p.pr!.url })}><ml-icon slot="icon-start" icon="git-pull-request"></ml-icon>Pull request #${p.pr.id}</ml-button></div>` : ''}
-			${name === 'ship' && hasEvidence(p) ? evidence(self, s, p, here && p.waiting ? waiting(self, s, p, p.reason === 'ship') : '') : here && p.waiting ? waiting(self, s, p) : ''}
+			${!live && here ? html`<p class="sum took">You took it over here. Nothing after this was committed, reviewed, tested or shipped by Studio.</p>` : ''}
+			${name === 'ship' && hasEvidence(p) ? evidence(self, s, p, live && here && p.waiting ? waiting(self, s, p, p.reason === 'ship') : '') : live && here && p.waiting ? waiting(self, s, p) : ''}
 			${running ? html`<div class="acts"><ml-button variant="outline" size="sm" @ml:click=${() => void self.pipelines.stop(s.id)}>Stop</ml-button></div>` : ''}
-			${p.step === 'done' ? '' : discard(self, s)}
+			${!live || p.step === 'done' ? '' : foot(self, s, here && p.waiting && p.reason !== 'approve' && p.reason !== 'ship')}
 		</section>
 	`;
 }
@@ -238,7 +264,7 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 	selector: 'ms-pipeline',
 	template: (self: PipelineComponent) => {
 		const s = self.agents.sessions().find((x) => x.id === self.sessionId);
-		const p = s?.pipeline;
+		const p = s?.pipeline ?? s?.tookOver;
 		if (!s || !p) {
 			return html`<span hidden></span>`;
 		}
@@ -250,7 +276,7 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 			<div class="wrap">
 				<div class="line">
 					<span class="kind">${kindOf(p.kind).name}</span>
-					<span class="spent">${money(spentOf(p, s.cost))} so far</span>
+					<span class="spent">${s.pipeline ? `${money(spentOf(p, s.cost))} so far` : `${money(STEPS.reduce((n, x) => n + p.steps[x].cost, 0))} before you took it over`}</span>
 				</div>
 				<div class="track">
 					${STEPS.map((name) => pad(self, s, p, name, picked))}
@@ -553,8 +579,9 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 		.foot {
 			display: flex;
 			justify-content: flex-end;
+			gap: 10px;
 		}
-		.discard {
+		.quiet {
 			all: unset;
 			font-size: 12px;
 			color: var(--ml-color-text-muted);
@@ -562,11 +589,18 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 			padding: 2px 4px;
 			border-radius: 4px;
 		}
-		.discard:hover {
+		.quiet:hover {
+			color: var(--ml-color-text);
+		}
+		.quiet.discard:hover {
 			color: var(--ms-del);
 		}
-		.discard:focus-visible {
+		.quiet:focus-visible {
 			outline: 2px solid var(--ml-color-primary);
+		}
+		.took {
+			color: var(--ml-color-text-secondary);
+			font-weight: 600;
 		}
 		.confirm {
 			display: flex;
@@ -576,6 +610,10 @@ function detail(self: PipelineComponent, s: AgentSession, p: Pipeline, name: Ste
 			border-radius: 8px;
 			border: 1px solid color-mix(in srgb, var(--ms-del) 50%, transparent);
 			background: var(--ml-color-danger-subtle);
+		}
+		.confirm.take {
+			border-color: var(--ms-you);
+			background: color-mix(in srgb, var(--ms-you) 6%, transparent);
 		}
 		.confirm b {
 			font-family: var(--ml-font-mono);
@@ -790,8 +828,8 @@ export class PipelineComponent {
 	@Service(RepoStore) readonly repos!: RepoStore;
 
 	elementRef!: HTMLElement;
-	/** The session whose Discard is asking for a yes. */
-	discarding: string | null = null;
+	/** The session whose Take over or Discard is asking for a yes. */
+	asking: { id: string; what: 'take' | 'discard' } | null = null;
 	/** The session whose pipeline this shows. */
 	sessionId: string | null = null;
 	/** The step picked on each session's track; the current one when none is. Memory only. */
@@ -832,8 +870,13 @@ export class PipelineComponent {
 		);
 	}
 
+	ask(id: string, what: 'take' | 'discard'): void {
+		this.asking = { id, what };
+	}
+
 	pick(id: string, step: StepName): void {
-		const p = this.agents.get(id)?.pipeline;
+		const s = this.agents.get(id);
+		const p = s?.pipeline ?? s?.tookOver;
 		const at: StepName = !p || p.step === 'done' ? 'ship' : p.step;
 		this.picked = { ...this.picked, [id]: { step, at } };
 	}

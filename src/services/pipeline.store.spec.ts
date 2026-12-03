@@ -957,6 +957,66 @@ describe('Stop', () => {
 	});
 });
 
+describe('taking a task over', () => {
+	test('while it waits to ship: the pipeline ends, its record is kept, and the work waits to be looked at', async () => {
+		const id = await shipping();
+		pipes.takeOver(id);
+		await tick();
+		const s = session(id);
+		expect(s.pipeline).toBeNull();
+		expect(s.tookOver).toMatchObject({ step: 'ship', waiting: false, note: null, steps: { code: { state: 'done' }, ship: { state: 'you' } } });
+		expect(s.review).toBe(true);
+		expect(w.sent('pipeline_clean')).toEqual([]);
+		expect(JSON.parse(saved(id)).tookOver.step).toBe('ship');
+	});
+
+	test('the next message goes to Claude as written, and nothing is committed or reviewed after it', async () => {
+		const id = await shipping();
+		const commits = w.sent('pipeline_commit').length;
+		const reviews = asks().filter((c) => /^\[review-push\]/.test(prompt(c))).length;
+		pipes.takeOver(id);
+		await agents.send(id, 'Rename the helper to wrapAround');
+		await tick();
+		expect(prompt(turns().at(-1))).toContain('Rename the helper to wrapAround');
+		await endTurn(id, { did: 'Renamed the helper.' });
+		expect(w.sent('pipeline_commit').length).toBe(commits);
+		expect(asks().filter((c) => /^\[review-push\]/.test(prompt(c))).length).toBe(reviews);
+		expect(w.sent('pipeline_test_run').length).toBe(1);
+		expect(session(id).pipeline).toBeNull();
+	});
+
+	test('during Claude\'s turn: Claude is not stopped, and the turn ends as the conversation\'s', async () => {
+		const id = await coding();
+		pipes.takeOver(id);
+		expect(w.sent('agent_stop')).toEqual([]);
+		expect(session(id).tookOver).toMatchObject({ step: 'code', steps: { code: { state: 'you' } } });
+		await endTurn(id, { did: 'The queue wraps to the first track.' });
+		expect(w.sent('pipeline_commit')).toEqual([]);
+		expect(asks().filter((c) => /^\[review-push\]/.test(prompt(c)))).toEqual([]);
+		expect(session(id).pipeline).toBeNull();
+	});
+
+	test('during the review: the question is called off, no tests run, and nobody is told it needs them', async () => {
+		const id = await reviewing();
+		const told = needsYou().length;
+		pipes.takeOver(id);
+		await tick();
+		expect(w.sent('agent_stop').map((c) => c.args.key)).toEqual(asks().map((c) => c.args.key));
+		await answerReview([BUG]);
+		expect(w.sent('pipeline_tests')).toEqual([]);
+		expect(session(id).tookOver!.findings).toEqual([]);
+		expect(needsYou().length).toBe(told);
+	});
+
+	test('a task that is done cannot be taken over', async () => {
+		const id = await shipping();
+		agents.markDone(id);
+		pipes.takeOver(id);
+		expect(session(id).tookOver ?? null).toBeNull();
+		expect(session(id).pipeline!.step).toBe('done');
+	});
+});
+
 describe('a message typed along the way', () => {
 	test('after the plan it is more work: sent as it is, then committed and checked like any other', async () => {
 		const id = await shipping();
@@ -1014,6 +1074,46 @@ describe('cleaning up', () => {
 		expect(agents.sessions().some((s) => s.id === id)).toBe(true);
 		expect(w.toasts.at(-1)).toMatchObject({ kind: 'success', title: 'Merged and cleaned up' });
 		expect(w.toasts.at(-1)!.message).toContain(`origin/${BRANCH}`);
+	});
+
+	test('a task that was taken over is still cleaned up once its work is in the main branch', async () => {
+		const id = await shipping();
+		pipes.takeOver(id);
+		const cwd = session(id).cwd;
+		const trees = agents.worktrees();
+		let cleaned = false;
+		w.on('worktree_list', () => trees.filter((t) => !cleaned || t.isMain).map((t) => (t.path === cwd ? { ...t, head: 'c'.repeat(40), changes: 0, landed: true } : t)));
+		w.on('pipeline_clean', () => { cleaned = true; return CLEANED; });
+		await agents.loadWorktrees();
+		await tick();
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pipeline_clean').map((c) => c.args)).toEqual([{ id: session(id).repoId, cwd, branch: BRANCH }]);
+		expect(session(id).tookOver).toMatchObject({ step: 'ship', steps: { ship: { summary: 'Its work is in the main branch.' } } });
+		expect(agents.sessions().some((s) => s.id === id)).toBe(true);
+	});
+
+	test('a task taken over before it committed anything keeps its worktree', async () => {
+		const id = await coding();
+		pipes.takeOver(id);
+		await endTurn(id);
+		const s = session(id);
+		const trees = agents.worktrees();
+		w.on('worktree_list', () => trees.map((t) => (t.path === s.cwd ? { ...t, head: s.base!, changes: 0, landed: true } : t)));
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pipeline_clean')).toEqual([]);
+	});
+
+	test('merging a task that was taken over from here cleans up after it', async () => {
+		const id = await shipping();
+		pipes.takeOver(id);
+		const s = session(id);
+		const into = agents.worktrees().find((t) => t.isMain)!.branch!;
+		expect(await agents.merge(s, into)).toBe(true);
+		await tick();
+		expect(w.sent('pipeline_clean').map((c) => c.args)).toEqual([{ id: s.repoId, cwd: s.cwd, branch: BRANCH }]);
+		expect(session(id).tookOver!.steps.ship.summary).toBe(`Merged into ${into}.`);
 	});
 
 	test('work that has not landed is left where it is', async () => {

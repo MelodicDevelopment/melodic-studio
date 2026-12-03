@@ -379,7 +379,7 @@ describe('at the fix limit', () => {
 		expect(picked(el)).toBe('Fix');
 		expect(read(detail(el))).toContain('Stopped after 3 fixes: 41 passed, 1 failed.');
 		expect(read(detail(el))).toContain('queue wraps on repeat');
-		expect(['One more round', 'Take over', 'Mark done'].map((label) => !!button(el, label))).toEqual([true, true, true]);
+		expect(['One more round', 'Take over…', 'Mark done'].map((label) => !!button(el, label))).toEqual([true, true, true]);
 		expect(read(el)).toContain('Fix 3 of 3 · after 3 it asks you');
 	});
 
@@ -391,9 +391,12 @@ describe('at the fix limit', () => {
 		expect(read(el)).toContain('Fix 4 of 4 · after 4 it asks you');
 	});
 
-	test('Take over goes to its worktree on the Changes tab, and it still waits there', async () => {
+	test('Take over asks first, and See the changes goes to its worktree on the Changes tab while it still waits there', async () => {
 		const el = await track(stuck());
-		await press(button(el, 'Take over'));
+		await press(button(el, 'Take over…'));
+		expect(read(detail(el))).toContain('It cannot be made a pipeline again.');
+		expect(pipeline().waiting).toBe(true);
+		await press(button(el, 'See the changes'));
 		expect(w.sent('worktree_select').map((c) => c.args.path)).toEqual([TREE]);
 		expect(repos.tab()).toBe('changes');
 		expect(pipeline().waiting).toBe(true);
@@ -428,7 +431,7 @@ describe('at the fix limit', () => {
 describe('stopped, failed or going', () => {
 	test('after a stop it offers to carry on or take over, and Carry on runs the step again', async () => {
 		const el = await track(task(waiting(at('test'), 'halted', 'Stopped by you. Its branch keeps everything committed so far.')));
-		expect(button(el, 'Take over')).not.toBeNull();
+		expect(all(el, 'ml-button, button').filter((b) => read(b) === 'Take over…').length).toBe(1);
 		await press(button(el, 'Carry on'));
 		expect(w.sent('pipeline_tests').map((c) => c.args.cwd)).toEqual([TREE]);
 	});
@@ -456,6 +459,46 @@ describe('stopped, failed or going', () => {
 		expect(read(detail(el))).toContain('Stopped by you. Its branch keeps everything committed so far.');
 		expect(button(el, 'Carry on')).not.toBeNull();
 		expect(button(el, 'Stop')).toBeNull();
+	});
+});
+
+describe('taking a task over', () => {
+	test('it is offered at every step, and asks first', async () => {
+		for (const p of [waiting(at('plan'), 'approve', 'Approve the plan to start coding.'), at('code'), at('review'), waiting(at('ship'), 'ship', 'Every check passes.')]) {
+			const el = await track(task(p));
+			await press(button(el, 'Take over…'));
+			expect(read(detail(el))).toContain('Carry on with this as an open-ended conversation?');
+			expect(agents.get('s1')!.pipeline).not.toBeNull();
+			el.remove();
+		}
+	});
+
+	test('Keep the pipeline changes nothing', async () => {
+		const el = await track(task(at('review')));
+		await press(button(el, 'Take over…'));
+		await press(button(el, 'Keep the pipeline'));
+		expect(pipeline()).toMatchObject({ step: 'review', waiting: false });
+		expect(button(el, 'Take over…')).not.toBeNull();
+	});
+
+	test('Take over ends the pipeline and deletes nothing', async () => {
+		const el = await track(task(waiting(at('ship'), 'ship', 'Every check passes.')));
+		await press(button(el, 'Take over…'));
+		await press(button(el, 'Take over'));
+		const s = agents.get('s1')!;
+		expect(s.pipeline).toBeNull();
+		expect(s.tookOver).toMatchObject({ step: 'ship', waiting: false, steps: { code: { state: 'done' }, ship: { state: 'you' } } });
+		expect(w.sent('pipeline_clean')).toEqual([]);
+	});
+
+	test('what the pipeline did stays to read, with nothing left to press', async () => {
+		const el = await track(task(at('review'), { pipeline: null, tookOver: withStep(withStep(at('review'), 'code', { summary: 'The queue wraps to the first track.', cost: 0.4 }), 'review', { state: 'you' }) }));
+		expect(read(el)).toContain('$0.40 before you took it over');
+		expect(read(detail(el))).toContain('You took it over here.');
+		await press(pad(el, 'Code'));
+		expect(read(detail(el))).toContain('The queue wraps to the first track.');
+		expect(['Take over…', 'Discard task…', 'Stop', 'Carry on'].map((label) => !!button(el, label))).toEqual([false, false, false, false]);
+		expect((find(el, 'select') as HTMLSelectElement).disabled).toBe(true);
 	});
 });
 

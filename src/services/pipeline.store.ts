@@ -101,6 +101,9 @@ export class PipelineStore {
 
 	/** The pipeline waits on the user at its step, with this note; the step shows as "you". */
 	private wait(id: string, note: string, step: StepName, reason: WaitReason = 'halted'): void {
+		if (!this.session(id)?.pipeline) {
+			return; // taken over while a step of Studio's was still ending
+		}
 		this.patch(id, (p) => withStep({ ...p, step, waiting: true, note, reason }, step, { state: 'you' }));
 		const s = this.session(id);
 		if (s && !this._discarding.has(id) && !this.onScreen(s)) {
@@ -601,11 +604,11 @@ export class PipelineStore {
 	 * Remove what a task left behind: its worktree (anything uncommitted in it included), its branch, and the
 	 * copy of the branch it pushed. After a merge (`merged`), when the user gives the task up (`discarded`), or
 	 * when they mark it done and tick the box for it (`done`, any session with a worktree of its own, not only a
-	 * pipeline's). The session stays, as a record of what was done.
+	 * pipeline's). A task the user took over is still a task here. The session stays, as a record of what was done.
 	 */
 	async cleanUp(id: string, why: 'merged' | 'discarded' | 'done'): Promise<boolean> {
 		const s = this.session(id);
-		if ((!s?.pipeline && why !== 'done') || !s?.isolated || !s.branch) {
+		if ((!s?.pipeline && !s?.tookOver && why !== 'done') || !s?.isolated || !s.branch) {
 			return false;
 		}
 		const repos = Injector.get(RepoStore);
@@ -662,6 +665,30 @@ export class PipelineStore {
 		} finally {
 			this._discarding.delete(id);
 		}
+	}
+
+	/**
+	 * The user takes the task over: from here it is an open-ended session in the same worktree and conversation,
+	 * and nothing is committed, reviewed, tested or shipped for them. One way. A turn of Claude's that is going
+	 * carries on as the conversation's; a step of Studio's own is called off.
+	 */
+	takeOver(id: string): void {
+		const s = this.session(id);
+		const p = s?.pipeline;
+		if (!s || !p || p.step === 'done') {
+			return;
+		}
+		this.halt(id);
+		this._asks.get(id)?.cancel();
+		if (this._testing.delete(id)) {
+			void this.backend.pipelineTestStop(`pipeline:${id}`).catch(() => undefined);
+		}
+		const step = p.step;
+		// The turn going now ends as the conversation's, so its cost up to here is counted now or never.
+		const share = s.status === 'running' ? Math.max(0, s.cost - (p.mark ?? s.cost)) : 0;
+		this.agents.endPipeline(id, withStep({ ...p, waiting: false, note: null, reason: null, mark: undefined }, step, { state: 'you', cost: p.steps[step].cost + share }));
+		const { [id]: _gone, ...rest } = this.trees();
+		this.trees.set(rest);
 	}
 
 	/** A different model for one of Claude's steps of this task, from its next run on. */

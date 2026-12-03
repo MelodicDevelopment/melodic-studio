@@ -12,6 +12,7 @@ import { WorkspaceStore } from '../../services/workspace.store';
 import { LspService } from '../../services/lsp.service';
 import { HostStore } from '../../services/host.store';
 import { PipelineStore } from '../../services/pipeline.store';
+import { STEP_LABELS, kindOf } from '../../shared/pipeline';
 import { DialogService } from '@melodicdev/components/dialog';
 import type { AgentMode } from '../../services/backend.service';
 import { samePath } from '../../services/agent-paths';
@@ -83,7 +84,7 @@ function mergeDialog(self: AgentSessionComponent, s: AgentSession, uncommitted: 
 					: uncommitted
 						? html`<p class="warn"><ml-icon icon="warning" size="sm"></ml-icon><span>The agent's worktree has ${uncommitted} uncommitted ${uncommitted === 1 ? 'change' : 'changes'}. Only committed work is merged: review and commit first.</span></p>`
 						: ''}
-				${s.pipeline
+				${s.pipeline || s.tookOver
 					? html`<p class="hint">Afterwards its worktree and the branch ${s.branch ?? ''} are deleted, here and on the remote. The session stays as a record.</p>`
 					: s.isolated
 					? html`<ml-checkbox
@@ -511,6 +512,12 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			${reviewDetail(self, s)}
 			${checkDetail(self, s)}
 			${s.pipeline ? html`<ms-pipeline .sessionId=${s.id} @merge=${() => self.openMerge(s)} @pr=${() => void self.openPr(s)}></ms-pipeline>` : briefBlock(self, s)}
+			${!s.pipeline && s.tookOver
+				? html`<details class="was">
+						<summary><ml-icon class="chev" icon="caret-right" size="xs"></ml-icon>Ran as a ${kindOf(s.tookOver.kind).name.toLowerCase()} pipeline until you took it over at ${STEP_LABELS[s.tookOver.step === 'done' ? 'ship' : s.tookOver.step]}</summary>
+						<ms-pipeline .sessionId=${s.id}></ms-pipeline>
+					</details>`
+				: ''}
 
 			<div class="log">
 				${hidden ? html`<button class="earlier" @click=${() => self.showEarlier()}>Show earlier (${hidden.toLocaleString('en-US')} more)</button>` : ''}
@@ -874,6 +881,34 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			white-space: nowrap;
 			overflow: hidden;
 			text-overflow: ellipsis;
+		}
+		/* What a pipeline did before the user took the task over: one line until opened. */
+		.was {
+			flex: none;
+			border-bottom: 1px solid var(--ml-color-border);
+		}
+		.was summary {
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			padding: 7px 16px;
+			font-size: 12.5px;
+			color: var(--ml-color-text-muted);
+			cursor: pointer;
+			list-style: none;
+		}
+		.was summary::-webkit-details-marker {
+			display: none;
+		}
+		.was summary:focus-visible {
+			outline: 2px solid var(--ml-color-primary);
+			outline-offset: -2px;
+		}
+		.was[open] summary .chev {
+			transform: rotate(90deg);
+		}
+		.was ms-pipeline {
+			border-bottom: 0;
 		}
 		/* Where a task stands, between the status line and the transcript. */
 		.brief {

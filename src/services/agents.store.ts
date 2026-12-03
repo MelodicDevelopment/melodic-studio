@@ -110,6 +110,8 @@ export interface AgentSession {
 	name: string | null;
 	/** A task that runs Plan → Code → Review → Test → Fix → Ship (`shared/pipeline.ts`). Null for an open-ended session. */
 	pipeline?: Pipeline | null;
+	/** What its pipeline did before the user took the task over (`PipelineStore.takeOver`). A record only: nothing runs from it. */
+	tookOver?: Pipeline | null;
 	/** The task as the user wrote it, for a pipeline's later steps. */
 	task?: string;
 }
@@ -464,6 +466,11 @@ function revive(saved: unknown[]): AgentSession[] {
 	}
 }
 
+/** The record of a pipeline the user took over, saying where its work ended up. The step it was taken over at stays. */
+function withShipped(was: Pipeline, summary: string): Pipeline {
+	return { ...was, steps: { ...was.steps, ship: { ...was.steps.ship, summary } } };
+}
+
 /** A pipeline read back after a restart: a step that was going when the app closed waits for the user. */
 function reviveDuring(p: Pipeline): Pipeline {
 	if (p.step === 'done' || p.waiting) {
@@ -726,6 +733,19 @@ export class AgentsStore {
 				this.landed.forEach((hook) => hook(s.id));
 			}
 		}
+		// A task the user took over is cleaned up the same way once what it committed is in the main branch.
+		// Not one that committed nothing: an untouched worktree counts as landed, and the user may be about to work in it.
+		for (const s of this.sessions()) {
+			const was = s.tookOver;
+			if (s.repoId !== repoId || s.pipeline || !was || s.status === 'running' || was.steps.ship.summary.endsWith('in the main branch.')) {
+				continue;
+			}
+			const tree = trees.find((w) => !w.isMain && samePath(w.path, s.cwd));
+			if (tree && tree.changes === 0 && tree.landed && tree.head !== s.base) {
+				this.update(s.id, (x) => (x.tookOver ? { ...x, tookOver: withShipped(x.tookOver, 'Its work is in the main branch.') } : x), false);
+				this.landed.forEach((hook) => hook(s.id));
+			}
+		}
 	}
 
 	/**
@@ -768,6 +788,15 @@ export class AgentsStore {
 	/** Change a session's pipeline. `touch` false leaves "how long ago" alone. */
 	patchPipeline(id: string, change: (p: Pipeline, s: AgentSession) => Pipeline, touch = true): void {
 		this.update(id, (s) => (s.pipeline ? { ...s, pipeline: change(s.pipeline, s) } : s), touch);
+	}
+
+	/**
+	 * A task's pipeline ends and its session goes on as an open-ended one, with `record` kept to read. One way:
+	 * the record's proofs stop being about the work the moment the user changes it.
+	 */
+	endPipeline(id: string, record: Pipeline): void {
+		// Work it has done waits to be looked at like any open-ended task's; a turn still going says so when it ends.
+		this.update(id, (s) => (s.pipeline ? { ...s, pipeline: null, tookOver: record, review: s.review || (s.status !== 'running' && record.step !== 'plan') } : s));
 	}
 
 	/** A session by id, in any repository. */
@@ -1449,7 +1478,7 @@ export class AgentsStore {
 			}
 			merged = await this.repos.merge(session.branch);
 			if (merged) {
-				this.update(session.id, (x) => ({ ...settledOf(x), pipeline: x.pipeline ? { ...x.pipeline, step: 'done', waiting: false, note: null, steps: { ...x.pipeline.steps, ship: { ...x.pipeline.steps.ship, state: 'done', summary: `Merged into ${into}.` } } } : x.pipeline }), false);
+				this.update(session.id, (x) => ({ ...settledOf(x), pipeline: x.pipeline ? { ...x.pipeline, step: 'done', waiting: false, note: null, steps: { ...x.pipeline.steps, ship: { ...x.pipeline.steps.ship, state: 'done', summary: `Merged into ${into}.` } } } : x.pipeline, tookOver: x.tookOver ? withShipped(x.tookOver, `Merged into ${into}.`) : x.tookOver }), false);
 			}
 		} catch (e) {
 			this.fail(e);
@@ -1457,8 +1486,8 @@ export class AgentsStore {
 			await this.loadWorktrees();
 			await this.repos.loadBranches();
 		}
-		if (merged && session.pipeline) {
-			// A task's worktree and branch always go once its work is merged, its pushed copy too.
+		if (merged && (session.pipeline || session.tookOver)) {
+			// A task's worktree and branch always go once its work is merged, its pushed copy too. Taking it over does not change that.
 			this.landed.forEach((hook) => hook(session.id));
 		} else if (merged && cleanup && session.isolated) {
 			await this.cleanUpMerged(session);
