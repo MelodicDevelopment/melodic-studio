@@ -23,6 +23,7 @@ import { ToastService } from '@melodicdev/components/toast';
 import { DialogService } from '@melodicdev/components/dialog';
 import { BackendService, asAppError, isDesktop, type AgentDone, type AgentEvent, type AgentMode, type InvestigateApproval, type InvestigateProgress, type InvestigateStarted, type RunTarget, type Worktree, type WorktreeDiff } from './backend.service';
 import { RepoStore } from './repo.store';
+import { SetupStore } from './setup.store';
 import { ExplorerStore } from './explorer.store';
 import { WorkspaceStore } from './workspace.store';
 import { samePath } from './agent-paths';
@@ -1154,6 +1155,7 @@ export class AgentsStore {
 				if (failure) {
 					this.fail(failure); // the attempts that did get a worktree still run
 				}
+				await Promise.all(made.map((m) => Injector.get(SetupStore).run(repo.id, m.cwd)));
 				// Where each one starts from, so its work can be compared against that later.
 				const trees = await this.backend.worktrees(repo.id).catch(() => [] as Worktree[]);
 				for (const m of made) {
@@ -1617,6 +1619,7 @@ export class AgentsStore {
 			const branch = this.freeBranch(investigateBranch(named), before);
 			// From the commit on screen, so the code Claude reads is the code that failed.
 			const cwd = await this.backend.addWorktree(repo.id, branch, this.repos.status()?.head ?? null);
+			await Injector.get(SetupStore).run(repo.id, cwd);
 			const base = (await this.backend.worktrees(repo.id).catch(() => [] as Worktree[])).find((w) => samePath(w.path, cwd))?.head ?? null;
 			const target = request.target;
 			const project = target?.group.split(' · ')[0] ?? '';

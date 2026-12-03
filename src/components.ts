@@ -66,6 +66,7 @@ import './components/ai/ai-proposal.component';
 import './components/settings/language-servers.component';
 import './components/settings/review-settings.component';
 import './components/settings/ship-settings.component';
+import './components/settings/worktree-setup.component';
 import './components/settings/editor-settings.component';
 import './components/new-project/new-project.component';
 import './components/host/host-work.component';

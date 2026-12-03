@@ -173,6 +173,14 @@ describe('a task', () => {
 		expect(agents.busy()).toBe(false);
 	});
 
+	test('the repository’s setup script runs in the new worktree before Claude Code starts there', async () => {
+		localStorage.setItem('studio.setup', JSON.stringify({ [repoId()]: 'npm ci' }));
+		const s = await task();
+		expect(w.sent('worktree_setup').map((c) => c.args)).toEqual([{ id: repoId(), path: s.cwd, script: 'npm ci' }]);
+		const order = w.calls.map((c) => c.cmd).filter((c) => c === 'worktree_setup' || c === 'agent_start');
+		expect(order).toEqual(['worktree_setup', 'agent_start']);
+	});
+
 	test('its first turn goes to Claude Code in that worktree: the task as written, a new conversation, the brief asked for', async () => {
 		const s = await task({ task: '  Add a shuffle button  ', mode: 'bypassPermissions' });
 		expect(starts()).toEqual([{ id: repoId(), cwd: s.cwd, key: s.id, prompt: 'Add a shuffle button', mode: 'bypassPermissions', resume: null, options: { brief: true, images: [] } }]);

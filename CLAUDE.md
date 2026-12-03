@@ -22,7 +22,8 @@ src-tauri/src/
                 GUI-launched apps so git, ssh and claude resolve
   proc.rs       the only way to start a process (command), stop one (kill_tree), or hand off to the user's
                 terminal (open_terminal)
-  worktree.rs   git worktrees (`<repo>.worktrees/<branch>` beside the repository) + the "active checkout" commands
+  worktree.rs   git worktrees (`<repo>.worktrees/<branch>` beside the repository) + the "active checkout" commands;
+                `worktree_setup` runs a repository's setup script in a new one (below, "Setting up a new worktree")
   agent.rs      agent sessions: runs the user's `claude` CLI headless in a checkout, streams its stream-json events
   history.rs    agent sessions on disk: one JSON file per session in the app's data folder (`agent-sessions/<id>.json`), load all / save one;
                 the images sent with its messages beside it (`agent-sessions/<id>.images/`), deleted with the session
@@ -219,7 +220,7 @@ src/components/agents/claude-control.component.ts   ms-claude-control, the toolb
 Rick, 2026-11-21 (mock-up: claude.ai/artifact/SxYXPkshnWVFCh4G7tWRAi): a dead simple view of work that gets planned, coded, reviewed, tested and fixed without babysitting.
 
 - A task of a kind of work (Quick fix, Bug, Feature, Chore; "Open-ended" is the old agent session) runs Plan → Code → Review → Test → Fix → Ship (`shared/pipeline.ts`, `AgentSession.pipeline`), always in a worktree of its own. Code, Review, Test and Fix loop until the review has nothing that blocks (`bug`/`risk`; nits do not) and every test passes. After 3 fixes (`MAX_FIXES`) it stops and asks: One more round, Take over, Mark done. The user is asked twice in a normal run: approve the plan (a Bug or Feature; a Chore approves itself, a Quick fix has no plan or review) and ship, unless the repository's ship rule set does the second by itself (below).
-- Claude's steps are turns of the task's own session: the plan with `PLAN_TOOLS` only (read and search, `--tools` limited too), code and fixes in `acceptEdits`, each with its own model (`Pipeline.models`, picked in the step's detail; all Sonnet by default, the review too since 2026-11-30: on Haiku it missed what a coworker then found). The prompts (`pipeline*Prompt` in ai-prompts.ts) tell Claude not to commit, push or run the test suite.
+- Claude's steps are turns of the task's own session: the plan with `PLAN_TOOLS` only (read and search, `--tools` limited too), code and fixes in the session's own mode (`acceptEdits` at the start; the session's box offers "Full auto" too, since 2026-12-03: a fix that needed `npm install` spent five rounds asking for a command nobody could approve), each with its own model (`Pipeline.models`, picked in the step's detail; all Sonnet by default, the review too since 2026-11-30: on Haiku it missed what a coworker then found). The prompts (`pipeline*Prompt` in ai-prompts.ts) tell Claude not to commit, push or run the test suite.
 - Studio's steps: after Code and each Fix it commits everything in the worktree as the user, message from the brief, and pushes the branch (`pipeline_commit`; a failed push is said, not fatal). Review is `AiService.ask` with `where` set to the worktree, over `pipeline_review_diff` (everything since `base`). Test runs the project's test targets (`targets.rs`, at most 4) in the worktree with `CI=true`, 20-minute limit, output tail kept (`pipeline_test_run`, stoppable); no test targets counts as passing.
 - Budgets are not enforced (Rick: cost is shown per step and per task, he steps in by hand). Each Claude step's cost is the session's total minus `Pipeline.mark`; reviews add their own.
 - Cleanup: once the work lands (merged from the Merge dialog, or `Worktree.landed` seen by `settleReviews`) and when the task is discarded, `pipeline_clean` removes the worktree, deletes the branch with `-D` and its pushed copy on every remote (never the main checkout's branch or a remote's default). The session stays as a record. The hooks into `AgentsStore` (`turnEnded`, `landed`) are maps keyed by name, so a reloaded module replaces its listener.
@@ -230,6 +231,17 @@ Rick, 2026-11-21 (mock-up: claude.ai/artifact/SxYXPkshnWVFCh4G7tWRAi): a dead si
 - Every review first commits whatever is in the worktree (`PipelineStore.commit`), so work a stopped step left uncommitted is never missed by a merge.
 
 Run for real (2026-11-21, desktop window by script, Claude Code 2.1.330, a scratch Node project with a bare remote): a Bug task planned read-only ($0.26), approved, coded, committed and pushed, reviewed, tested with `node --test`, fixed, re-checked, merged into main, and its worktree, branch and pushed branch deleted; main's tests passed. About $1.25 in all. Also checked in the browser preview: Quick fix to Ship by itself, the fix limit, Discard, the board. Not run for real: a Feature with a question, other test runners, Discard, the board in the window.
+
+## Setting up a new worktree
+
+Rick, 2026-12-03: a task in NHA.Frontend could not commit. A new worktree has only what git tracks, so the pre-commit hook found neither `.husky/_/husky.sh` nor `node_modules`.
+
+- A repository can have a setup script (`SetupStore`, localStorage `studio.setup`, by repository id; Settings, first tab, for the open repository). `SetupStore.run` is called after every `worktree_add` (a task, its attempts, an investigation, a workspace session on a branch, a pull request checked out), before anything starts in the worktree.
+- `worktree_setup` (`worktree::setup`) feeds the script to a shell on stdin, in the worktree, never the main checkout: `sh -e` (a line that fails ends it), on Windows PowerShell, else `cmd.exe`. `STUDIO_MAIN_CHECKOUT` is the main checkout, to link or copy from. 10 minutes at most.
+- A failure is a toast with the end of what the script printed, and nothing more: the worktree exists either way, so whoever made it carries on.
+- Not built: running it again on a worktree that already exists, a Stop button, and the output of a run that worked.
+
+Checked by tests (2026-12-03: `setup` against real `sh`, the store and the Settings field against the demo backend). Not run in the desktop window, and the Windows shells were never run.
 
 ## Ship rule sets
 
@@ -392,7 +404,7 @@ macOS, Windows and Linux are all first-class. CI (`.github/workflows/ci.yml`) ru
    - Stop a child with `proc::kill_tree()`, not `child.kill()`: a `.cmd` shim is `cmd.exe` -> `node.exe`, and killing `cmd.exe` leaves node running.
    - Free-form text (a prompt, a commit message for a tool other than git) goes in on stdin, never argv: Rust refuses `.cmd` arguments that contain a line break.
    - Feed stdin from another thread while reading stdout (`git::exec` does); writing it all first deadlocks once both pipes fill, at 4 KB on Windows.
-   - No shell: no `sh -c`, no `true`, `/dev/null`, `$HOME` or `&&` in a command. (`git diff --no-index -- /dev/null <path>` is fine: git itself special-cases that literal name on Windows. `GIT_EDITOR` is `:`, which git treats as "no editor" without starting anything.)
+   - No shell: no `sh -c`, no `true`, `/dev/null`, `$HOME` or `&&` in a command. The one exception is `worktree::setup`, whose script is the user's own text. (`git diff --no-index -- /dev/null <path>` is fine: git itself special-cases that literal name on Windows. `GIT_EDITOR` is `:`, which git treats as "no editor" without starting anything.)
    - Something the user carries on with (editor, terminal) goes through `proc::launch()` so it is detached and reaped.
 3. **Line endings.** `.gitattributes` forces LF in every checkout. Never assume the user's files are LF. Tests that compare file contents set `core.autocrlf false` in their scratch repository (Git for Windows defaults to converting).
 4. **Tests.** Temp dirs are spelled differently from what git reports (`/var` vs `/private/var` on macOS, `RUNNER~1` vs `runneradmin` on Windows CI): assert with `paths::same` or `Path::ends_with`, not string equality. File names must be legal on Windows (none of `* ? " < > | :`). No Unix-only test without `#[cfg(unix)]`.

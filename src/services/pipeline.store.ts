@@ -180,7 +180,7 @@ export class PipelineStore {
 			return;
 		}
 		this.patch(id, (p, x) => withStep({ ...p, step, waiting: false, note: null, reason: null, mark: x.cost }, step, { state: 'run', summary: step === 'plan' ? 'Reading the code to write a plan.' : step === 'code' ? 'Writing the code in its worktree.' : `Fixing what round ${p.fixes} found.`, lines: [] }));
-		await this.agents.send(id, prompt, { shown, raw: true, images: extra.images, turn: { mode: extra.mode ?? 'acceptEdits', tools: extra.tools, builtin: extra.builtin, model: modelFor(s.pipeline, step) } });
+		await this.agents.send(id, prompt, { shown, raw: true, images: extra.images, turn: { mode: extra.mode ?? s.mode, tools: extra.tools, builtin: extra.builtin, model: modelFor(s.pipeline, step) } });
 	}
 
 	private plan(id: string, images: Attachment[] = []): Promise<void> {

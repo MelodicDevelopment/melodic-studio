@@ -20,6 +20,7 @@ import { computed, signal } from '@melodicdev/core/signals';
 import { ToastService } from '@melodicdev/components/toast';
 import { BackendService, type ClaudeHook, type ClaudeSession } from './backend.service';
 import { RepoStore } from './repo.store';
+import { SetupStore } from './setup.store';
 import { ScreenPool } from './screens';
 import { FAILED_START_MS, folderName } from './terminal.store';
 import { plainSummary } from './agents.store';
@@ -380,6 +381,7 @@ export class WorkspaceStore {
 		if (wanted) {
 			try {
 				cwd = await this.backend.addWorktree(repo.id, wanted, null);
+				await Injector.get(SetupStore).run(repo.id, cwd);
 				branch = wanted;
 				void this.repos.loadBranches();
 			} catch (e) {

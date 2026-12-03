@@ -15,7 +15,7 @@ import { PipelineStore } from '../../services/pipeline.store';
 import { DialogService } from '@melodicdev/components/dialog';
 import type { AgentMode } from '../../services/backend.service';
 import { samePath } from '../../services/agent-paths';
-import { AGENT_MODELS, AGENT_MODES } from './agents.component';
+import { AGENT_MODELS, AGENT_MODES, PIPELINE_MODES } from './agents.component';
 import { richText, richTextStyles, type RichOptions } from './rich-text';
 import { stateChip, stateStyles, timesLine } from './agent-state';
 import { linkButtons } from './link-buttons';
@@ -525,7 +525,7 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 					${ask
 						? html`<span class="note"><ml-icon icon="lock-simple" size="sm"></ml-icon>Read-only: it can search and read${scopeOf(s) === 'history' ? ' the files and the git history' : ' the files'}, and change nothing.</span>`
 						: s.pipeline
-							? html`<span class="note">${s.pipeline.step === 'plan' ? 'Changes the plan before you approve it.' : 'More work: committed, reviewed and tested like the rest.'}</span>`
+							? html`<ml-select size="sm" title="What the Code and Fix steps may do without asking. The plan only reads." .options=${PIPELINE_MODES} .value=${s.mode} ?disabled=${running} @ml:change=${(e: CustomEvent) => agents.setMode(s.id, e.detail.value as AgentMode)}></ml-select><span class="note">${s.pipeline.step === 'plan' ? 'Changes the plan before you approve it.' : 'More work: committed, reviewed and tested like the rest.'}</span>`
 							: html`<ml-select size="sm" .options=${AGENT_MODES} .value=${s.mode} ?disabled=${running} @ml:change=${(e: CustomEvent) => agents.setMode(s.id, e.detail.value as AgentMode)}></ml-select>`}
 					${s.pipeline ? '' : html`<ml-select class="model" size="sm" title="The model for the next message. The conversation carries over." .options=${AGENT_MODELS} .value=${s.model ?? ''} ?disabled=${running} @ml:change=${(e: CustomEvent) => agents.setModel(s.id, e.detail.value)}></ml-select>`}
 					<span class="grow"></span>

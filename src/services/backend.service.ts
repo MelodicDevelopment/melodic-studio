@@ -668,6 +668,8 @@ export class BackendService {
 	pickFolder() { return this.call<string | null>('pick_folder'); }
 	worktrees(id: string) { return this.call<Worktree[]>('worktree_list', { id }); }
 	addWorktree(id: string, branch: string, base: string | null) { return this.call<string>('worktree_add', { id, branch, base }); }
+	/** Run the repository's setup script in a worktree of it. Rejects with what the script printed when it fails. */
+	setupWorktree(id: string, path: string, script: string) { return this.call<void>('worktree_setup', { id, path, script }); }
 	selectWorktree(id: string, path: string | null) { return this.call<void>('worktree_select', { id, path }); }
 	removeWorktree(id: string, path: string, force: boolean, deleteBranch: boolean) { return this.call<void>('worktree_remove', { id, path, force, deleteBranch }); }
 	/** `base` null: since the checkout left the main one's branch. */
@@ -1539,6 +1541,8 @@ class DemoBackend {
 				}
 				return path;
 			}
+			case 'worktree_setup':
+				return undefined;
 			case 'worktree_select': {
 				const path = (args.path as string | null) ?? DEMO_ID;
 				this.worktreeList = this.worktreeList.map((w) => ({ ...w, active: w.path === path }));

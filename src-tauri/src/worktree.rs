@@ -6,10 +6,19 @@ use crate::commands::{main_repo, save_worktree};
 use crate::error::{AppError, Result};
 use crate::git::Git;
 use crate::paths;
+use crate::proc;
 use crate::AppState;
 use serde::Serialize;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use tauri::State;
+
+/// Long enough for a dependency install.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
+/// How much of a failed setup's output the error carries.
+const SETUP_OUTPUT: usize = 1500;
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -135,6 +144,85 @@ pub fn add(git: &Git, branch: &str, base: Option<&str>) -> Result<PathBuf> {
     // Hand back git's own name for it, so it matches what `list` reports from now on.
     let listed = entries(git).ok().and_then(|trees| trees.into_iter().find(|t| paths::same(&t.path, &dest)));
     Ok(listed.map(|t| PathBuf::from(t.path)).unwrap_or_else(|| paths::native(&dest)))
+}
+
+/// The shell a setup script is read by, from stdin. It is the user's own text, so this is the one
+/// place a shell is right. Unix: `sh -e`, so a line that fails ends it. Windows: PowerShell, else `cmd.exe`.
+fn setup_shell() -> Command {
+    #[cfg(windows)]
+    {
+        for name in ["pwsh.exe", "powershell.exe"] {
+            if proc::find(name).is_some() {
+                let mut c = proc::command(name);
+                c.args(["-NoProfile", "-NonInteractive", "-Command", "-"]);
+                return c;
+            }
+        }
+        proc::command(std::env::var_os("COMSPEC").filter(|c| !c.is_empty()).unwrap_or_else(|| "cmd.exe".into()))
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = proc::command("/bin/sh");
+        c.args(["-e", "-s"]);
+        c
+    }
+}
+
+fn read_all(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut text);
+        }
+        let _ = tx.send(String::from_utf8_lossy(&text).to_string());
+    });
+    rx
+}
+
+/// Run the repository's setup script in a new worktree: what git leaves out of a checkout (installed
+/// packages, generated hook helpers) and the project needs before a commit there works.
+/// `STUDIO_MAIN_CHECKOUT` is the main checkout, to link or copy from.
+pub fn setup(main: &Path, tree: &Path, script: &str, limit: Duration) -> Result<()> {
+    let mut c = setup_shell();
+    c.current_dir(tree).env("STUDIO_MAIN_CHECKOUT", main).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| AppError::msg(format!("Could not start the setup command: {e}")))?;
+    let stdin = child.stdin.take();
+    let text = script.to_string();
+    std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+    });
+    let out = read_all(child.stdout.take());
+    let err = read_all(child.stderr.take());
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if started.elapsed() >= limit {
+            proc::kill_tree(&mut child);
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if status.is_some_and(|s| s.success()) {
+        return Ok(());
+    }
+    let grace = Duration::from_secs(3);
+    let said = format!("{}\n{}", out.recv_timeout(grace).unwrap_or_default().trim(), err.recv_timeout(grace).unwrap_or_default().trim());
+    let said = said.trim();
+    let mut from = said.len().saturating_sub(SETUP_OUTPUT);
+    while !said.is_char_boundary(from) {
+        from += 1;
+    }
+    let why = match status {
+        Some(s) => format!("The setup command failed ({s})"),
+        None => format!("The setup command was stopped after {} minutes", limit.as_secs() / 60),
+    };
+    Err(AppError::msg(if said.is_empty() { why } else { format!("{why}:\n{}", &said[from..]) }))
 }
 
 pub fn remove(git: &Git, path: &str, force: bool, delete_branch: bool) -> Result<()> {
@@ -303,6 +391,18 @@ pub async fn worktree_add(state: State<'_, AppState>, id: String, branch: String
     Ok(add(&git, branch.trim(), base.as_deref())?.to_string_lossy().to_string())
 }
 
+/// Run the repository's setup script (the user's, kept by the window) in worktree `path`, never the main checkout.
+#[tauri::command]
+pub async fn worktree_setup(state: State<'_, AppState>, id: String, path: String, script: String) -> Result<()> {
+    let (git, _) = main_repo(&state, &id)?;
+    let tree = entries(&git)?.into_iter().find(|t| paths::same(&t.path, &path)).ok_or_else(|| AppError::msg("That worktree is not part of this repository"))?;
+    if tree.is_main {
+        return Err(AppError::msg("The setup command is for new worktrees, not the main checkout"));
+    }
+    let main = git.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || setup(&main, Path::new(&tree.path), &script, SETUP_TIMEOUT)).await.map_err(|e| AppError::msg(e.to_string()))?
+}
+
 /// Point the app at a worktree (`path`) or back at the main checkout (`None`).
 #[tauri::command]
 pub async fn worktree_select(state: State<'_, AppState>, id: String, path: Option<String>) -> Result<()> {
@@ -361,6 +461,33 @@ pub async fn worktree_read(state: State<'_, AppState>, id: String, path: String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_runs_the_script_in_the_worktree_and_says_why_it_failed() {
+        let base = std::env::temp_dir().join(format!("studio-worktree-setup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (main, tree) = (base.join("main"), base.join("tree"));
+        std::fs::create_dir_all(main.join("deps")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(main.join("deps/helper.sh"), "x\n").unwrap();
+        let limit = Duration::from_secs(30);
+
+        setup(&main, &tree, "[ -e deps ] || ln -s \"$STUDIO_MAIN_CHECKOUT/deps\" deps\necho done > made.txt\n", limit).unwrap();
+        assert!(tree.join("deps/helper.sh").exists());
+        assert!(tree.join("made.txt").exists());
+        assert!(!main.join("made.txt").exists());
+
+        // A line that fails ends it: what came after did not run, and the error carries what it printed.
+        let failed = setup(&main, &tree, "echo no such thing >&2\nfalse\necho late > late.txt\n", limit).unwrap_err().to_string();
+        assert!(failed.contains("The setup command failed"), "{failed}");
+        assert!(failed.contains("no such thing"), "{failed}");
+        assert!(!tree.join("late.txt").exists());
+
+        let slow = setup(&main, &tree, "sleep 30\n", Duration::from_millis(300)).unwrap_err().to_string();
+        assert!(slow.contains("was stopped"), "{slow}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn add_list_remove() {

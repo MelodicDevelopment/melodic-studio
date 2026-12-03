@@ -929,9 +929,22 @@ describe('a task with a pipeline', () => {
 		expect(agents.get('s1')!.pipeline).toMatchObject({ step: 'code', waiting: false });
 	});
 
-	test('has no permission mode or model to pick in its box: each step has its own', async () => {
+	test('has no model to pick in its box (each step has its own), and no "Plan only" among its permission modes', async () => {
 		const el = await pane(planning());
-		expect(all(el, 'ml-select').filter((x) => !x.closest('ml-dialog'))).toEqual([]);
+		const selects = all<HTMLElement & { options: { value: string }[] }>(el, 'ml-select').filter((x) => !x.closest('ml-dialog'));
+		expect(selects.length).toBe(1);
+		expect(selects[0].classList.contains('model')).toBe(false);
+		expect(selects[0].options.map((o) => o.value)).toEqual(['acceptEdits', 'bypassPermissions']);
+	});
+
+	test('the permission mode picked is the one its next Code or Fix turn runs in', async () => {
+		const el = await pane(shipping());
+		const mode = all(el, 'ml-select').find((x) => !x.closest('ml-dialog'))!;
+		mode.dispatchEvent(new CustomEvent('ml:change', { detail: { value: 'bypassPermissions' } }));
+		await settle();
+		await type(composer(el), 'Add npm-run-all');
+		await press(button(el, 'Send'));
+		expect(w.sent('agent_start')[0].args.mode).toBe('bypassPermissions');
 	});
 
 	test('Merge… on its track opens the Merge dialog, which says its worktree and branch go afterwards', async () => {

@@ -28,6 +28,9 @@ export const AGENT_MODES = [
 	{ value: 'bypassPermissions', label: 'Full auto (runs any command without asking)' },
 ];
 
+/** A task's Code and Fix steps: the plan is read-only whatever is picked, so "Plan only" is not offered. */
+export const PIPELINE_MODES = AGENT_MODES.filter((m) => m.value !== 'plan');
+
 /** Models a session can switch to between turns. '' leaves it to Claude Code (the user's own default). */
 export const AGENT_MODELS = [
 	{ value: '', label: 'Default model' },

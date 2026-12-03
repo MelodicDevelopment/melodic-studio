@@ -13,6 +13,7 @@ import { ToastService } from '@melodicdev/components/toast';
 import { DialogService } from '@melodicdev/components/dialog';
 import { BackendService, asAppError, type CiRun, type HostCli, type JiraIssue, type MergeMethod, type PrDetail, type PrScope, type PrSummary, type PrVerdict } from './backend.service';
 import { RepoStore } from './repo.store';
+import { SetupStore } from './setup.store';
 import { HostStore } from './host.store';
 export { jiraBranch, jiraKeyOf } from '../shared/jira';
 
@@ -277,6 +278,9 @@ export class HostWorkStore {
 			const trees = await this.backend.worktrees(id);
 			const existing = trees.find((t) => t.branch === branch);
 			const path = existing ? existing.path : await this.backend.addWorktree(id, branch, null);
+			if (!existing) {
+				await Injector.get(SetupStore).run(id, path);
+			}
 			await this.backend.selectWorktree(id, existing?.isMain ? null : path);
 			await this.repos.switchContext('changes');
 			this.closePulls();

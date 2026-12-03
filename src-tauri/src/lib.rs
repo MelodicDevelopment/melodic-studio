@@ -155,6 +155,7 @@ pub fn run() {
             commands::pick_folder,
             worktree::worktree_list,
             worktree::worktree_add,
+            worktree::worktree_setup,
             worktree::worktree_select,
             worktree::worktree_remove,
             worktree::worktree_diff,
