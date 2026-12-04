@@ -702,20 +702,29 @@ describe('the transcript', () => {
 		expect(shown).toContain('Add a shuffle button Added the button. Which icon? Full reply · 5 words · 2 steps');
 		expect(shown).not.toContain('One two three four five.');
 		expect(shown).not.toContain('src/player/controls.ts');
-		// The newest turn's brief is the block above: here it is only the fold.
-		expect(shown).toMatch(/The old icon Full reply · 5 words$/);
-		expect(shown).not.toContain('Used the old icon everywhere.');
+		// The newest turn's brief is the block above: here it is only the fold, unfolded.
+		expect(shown).toMatch(/The old icon Full reply · 5 words Used the old icon everywhere\.$/);
 	});
 
-	test('Full reply unfolds a turn, and folds it again', async () => {
+	test('the newest turn starts unfolded; Full reply folds it, and unfolds it again', async () => {
 		const el = await pane(session({ brief: BRIEF, items: [{ kind: 'user', text: 'Add a shuffle button' }, { kind: 'tool', text: 'Edit', detail: 'src/player/controls.ts' }, { kind: 'text', text: 'The whole long reply.', brief: BRIEF }] }));
 		const fold = (): HTMLElement => button(transcript(el), /^Full reply/)!;
-		expect(fold().getAttribute('aria-expanded')).toBe('false');
-		await press(fold());
 		expect(fold().getAttribute('aria-expanded')).toBe('true');
 		expect(read(transcript(el))).toContain('Edit src/player/controls.ts The whole long reply.');
 		await press(fold());
+		expect(fold().getAttribute('aria-expanded')).toBe('false');
 		expect(read(transcript(el))).not.toContain('The whole long reply.');
+		await press(fold());
+		expect(read(transcript(el))).toContain('The whole long reply.');
+	});
+
+	test('an earlier turn starts folded and unfolds on a click', async () => {
+		const first = { title: 'Shuffle', did: 'Added the button.', needs: 'Which icon?', choices: [] };
+		const el = await pane(session({ brief: BRIEF, items: [{ kind: 'user', text: 'Add a shuffle button' }, { kind: 'text', text: 'The first reply.', brief: first }, { kind: 'user', text: 'The old icon' }, { kind: 'text', text: 'The second reply.', brief: BRIEF }] }));
+		const earlier = (): HTMLElement => button(transcript(el), /^Full reply/)!;
+		expect(earlier().getAttribute('aria-expanded')).toBe('false');
+		await press(earlier());
+		expect(read(transcript(el))).toContain('The first reply.');
 	});
 
 	test('a turn still running is shown as it comes, not folded', async () => {

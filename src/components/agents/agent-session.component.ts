@@ -378,7 +378,7 @@ function itemView(self: AgentSessionComponent, s: AgentSession, item: AgentItem,
 /**
  * The transcript, a turn at a time. A finished turn that ended with a brief is folded to that brief
  * ("Full reply · 420 words · 12 steps" unfolds it); the newest one's brief is the block above, so
- * there it is only the fold. A turn without one (questions, older sessions) shows as it always did.
+ * there it is only the fold, and it starts unfolded (Rick, 2026-12-04: opening it every time drove him nuts). A turn without one (questions, older sessions) shows as it always did.
  */
 function transcript(self: AgentSessionComponent, s: AgentSession, from: number, links: RichOptions) {
 	const turns: { at: number; items: AgentItem[] }[] = [];
@@ -399,7 +399,7 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			return html`${turn.items.map((item) => itemView(self, s, item, links))}`;
 		}
 		const key = `${s.id}:${turn.at}`;
-		const open = self.unfolded.has(key);
+		const open = last ? !self.folded.has(key) : self.unfolded.has(key);
 		const words = wordCount(body.filter((i) => i.kind === 'text').map((i) => i.text));
 		const steps = body.filter((i) => i.kind === 'tool').length;
 		return html`
@@ -407,7 +407,7 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			${last
 				? ''
 				: html`<div class="tbrief"><span>${brief.did}</span>${brief.needs ? html`<span class="q">${brief.needs}</span>` : ''}</div>`}
-			<button class="fold" aria-expanded=${open ? 'true' : 'false'} @click=${() => self.toggleTurn(key)}>
+			<button class="fold" aria-expanded=${open ? 'true' : 'false'} @click=${() => self.toggleTurn(key, last)}>
 				<ml-icon icon=${open ? 'caret-down' : 'caret-right'} size="xs"></ml-icon>Full reply · ${words.toLocaleString('en-US')} ${words === 1 ? 'word' : 'words'}${steps ? ` · ${steps} ${steps === 1 ? 'step' : 'steps'}` : ''}
 			</button>
 			${open ? body.map((item) => itemView(self, s, item, links)) : ''}
@@ -1169,13 +1169,19 @@ export class AgentSessionComponent {
 	earlier = 0;
 	/** Turns whose full reply is unfolded, as `session:index of its first item`. Memory only. */
 	unfolded: ReadonlySet<string> = new Set();
+	/** The newest turn starts unfolded: these are the ones folded by hand while newest. Memory only. */
+	folded: ReadonlySet<string> = new Set();
 
-	toggleTurn(key: string): void {
-		const next = new Set(this.unfolded);
+	toggleTurn(key: string, newest = false): void {
+		const next = new Set(newest ? this.folded : this.unfolded);
 		if (!next.delete(key)) {
 			next.add(key);
 		}
-		this.unfolded = next;
+		if (newest) {
+			this.folded = next;
+		} else {
+			this.unfolded = next;
+		}
 	}
 
 	/** One of Claude's suggested answers, sent as the user's reply. */
