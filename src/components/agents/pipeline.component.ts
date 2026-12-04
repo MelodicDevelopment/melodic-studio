@@ -103,7 +103,8 @@ function waiting(self: PipelineComponent, s: AgentSession, p: Pipeline, said = f
 								: ''}
 							<ml-button variant=${rules ? 'outline' : 'primary'} size="sm" @ml:click=${() => self.emit('merge')}><ml-icon slot="icon-start" icon="git-merge"></ml-icon>Merge…</ml-button>
 							<ml-button variant="outline" size="sm" @ml:click=${() => self.emit('pr')}><ml-icon slot="icon-start" icon="git-pull-request"></ml-icon>Open a pull request…</ml-button>
-							<ml-button variant="outline" size="sm" @ml:click=${() => void self.agents.review(s)}><ml-icon slot="icon-start" icon="git-diff"></ml-icon>See the changes</ml-button>`
+							<ml-button variant="outline" size="sm" @ml:click=${() => void self.agents.review(s)}><ml-icon slot="icon-start" icon="git-diff"></ml-icon>See the changes</ml-button>
+							<ml-button variant="ghost" size="sm" title="It needs nothing more: its work was merged somewhere this app cannot see, or is not wanted. Its worktree and branch can go too." @ml:click=${() => void self.agents.askDone(s.id)}>Mark done</ml-button>`
 						: p.reason === 'limit'
 							? html`<ml-button variant="primary" size="sm" @ml:click=${() => void pipes.oneMoreRound(s.id)}>One more round</ml-button>
 								<ml-button variant="outline" size="sm" title="Carry on yourself, as an open-ended conversation" @ml:click=${() => self.ask(s.id, 'take')}>Take over…</ml-button>

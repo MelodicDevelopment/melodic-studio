@@ -508,6 +508,21 @@ export class PipelineStore {
 		return Injector.get(ShipStore).rulesFor(this.session(id)?.repoId);
 	}
 
+	/**
+	 * Was the task's pull request merged on the host, with the worktree's last commit and nothing uncommitted
+	 * beside it? Then there is nothing left to ship. False when it is open or closed, when work came after it,
+	 * and when the host's tool cannot be asked (the pull request is then looked for as before).
+	 */
+	private async prMerged(s: AgentSession, number: string): Promise<boolean> {
+		try {
+			const [state, trees] = await Promise.all([this.backend.prState(s.repoId, number), this.backend.worktrees(s.repoId)]);
+			const tree = trees.find((w) => !w.isMain && samePath(w.path, s.cwd));
+			return state.state === 'merged' && !!state.head && !!tree && tree.changes === 0 && tree.head === state.head;
+		} catch {
+			return false;
+		}
+	}
+
 	/** The evidence for a task's change as it stands now: what the Ship step shows, and what its rules judge by. */
 	evidence(s: AgentSession): Evidence {
 		return evidenceOf({ pipeline: s.pipeline!, check: s.check, checksOn: this.agents.checksOn(), tree: this.trees()[s.id] ?? null });
@@ -540,7 +555,11 @@ export class PipelineStore {
 			}
 		};
 		try {
-			if (rules.action === 'pr') {
+			if (rules.action === 'pr' && p.pr && (await this.prMerged(s, p.pr.id))) {
+				// Merged on the host with everything the worktree has (a squash merge cannot be seen in git): nothing to open.
+				shipped(`Pull request #${p.pr.id} was merged on the host: its work is in the main branch.`);
+				await this.cleanUp(id, 'merged');
+			} else if (rules.action === 'pr') {
 				const { existed, ...pr } = await this.backend.pipelinePr(s.repoId, s.cwd, prTitle(s.brief?.title || nameOf(s)), body, rules.into, rules.draft);
 				shipped(prWords(pr, existed), { pr });
 			} else {

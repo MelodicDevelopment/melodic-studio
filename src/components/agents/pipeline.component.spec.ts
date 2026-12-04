@@ -343,7 +343,7 @@ describe('ready to ship', () => {
 		const el = await track(ready());
 		expect(picked(el)).toBe('Ship');
 		expect(read(detail(el))).toContain('Every check passes. Merge it or open a pull request.');
-		expect(['Merge…', 'Open a pull request…', 'See the changes'].map((label) => !!button(el, label))).toEqual([true, true, true]);
+		expect(['Merge…', 'Open a pull request…', 'See the changes', 'Mark done'].map((label) => !!button(el, label))).toEqual([true, true, true, true]);
 		expect(button(el, 'Approve plan')).toBeNull();
 	});
 

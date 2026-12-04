@@ -215,6 +215,8 @@ export function demoHost(cmd: string, args: Record<string, unknown>, state: Demo
 			return later(args.scope === 'mine' ? PRS.filter((p) => p.author === 'demo') : args.scope === 'review' ? PRS.slice(0, 1) : PRS, 350);
 		case 'pr_view':
 			return later(prDetail(String(args.number)), 300);
+		case 'pr_state':
+			return later({ state: 'open', head: '' }, 200);
 		case 'pr_review':
 		case 'pr_comment':
 		case 'issue_comment':

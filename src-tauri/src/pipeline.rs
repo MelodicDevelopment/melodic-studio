@@ -64,6 +64,12 @@ pub struct Cleaned {
     pub problems: Vec<String>,
 }
 
+/// The remote has no branch of that name any more (`origin/agent/x`). False when it cannot be asked.
+fn remote_gone(git: &Git, name: &str) -> bool {
+    let Some((remote, branch)) = name.split_once('/') else { return false };
+    git.run(&["ls-remote", "--heads", remote, &format!("refs/heads/{branch}")]).is_ok_and(|out| out.trim().is_empty())
+}
+
 /// Clean up after a task: its worktree (with anything uncommitted in it), its branch, and the copies of the
 /// branch it pushed. Refuses the main checkout, a branch the main checkout has, and the remote's default branch.
 fn clean_up(git: &Git, cwd: &str, branch: &str) -> Result<Cleaned> {
@@ -87,6 +93,10 @@ fn clean_up(git: &Git, cwd: &str, branch: &str) -> Result<Cleaned> {
         }
         match git.branch_delete_remote(name) {
             Ok(()) => done.deleted_remote.push(name.to_string()),
+            // The host deleted it already (a pull request merged with "delete the branch"): only our copy of the ref is left.
+            Err(_) if remote_gone(git, name) => {
+                let _ = git.run(&["branch", "-q", "-D", "-r", name]);
+            }
             Err(e) => done.problems.push(format!("{name} was not deleted: {e}")),
         }
     }
@@ -390,6 +400,35 @@ mod tests {
         assert!(g.run(&["rev-parse", "--verify", "-q", "refs/heads/agent/x"]).is_err());
         let again = clean_up(&g, tree.to_str().unwrap(), "agent/x").unwrap();
         assert!(!again.removed_tree && !again.deleted_branch && again.deleted_remote.is_empty(), "nothing left to do");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_branch_the_host_deleted_already_is_no_problem() {
+        let root = scratch("clean-gone");
+        let (origin, main) = (root.join("origin.git"), root.join("main"));
+        git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        git(&root, &["clone", "-q", origin.to_str().unwrap(), main.to_str().unwrap()]);
+        for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+            git(&main, &["config", k, v]);
+        }
+        std::fs::write(main.join("a.txt"), "a\n").unwrap();
+        git(&main, &["add", "a.txt"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        git(&main, &["push", "-q", "-u", "origin", "main"]);
+        let g = Git::at(&main);
+        let tree = root.join("tree");
+        git(&main, &["worktree", "add", "-q", "-b", "agent/x", tree.to_str().unwrap()]);
+        std::fs::write(tree.join("b.txt"), "b\n").unwrap();
+        assert!(commit_and_push(&Git::at(&tree), "Add b").unwrap().pushed);
+        // As after a squash merge on the host that deleted the branch: gone there, still known here.
+        git(&origin, &["update-ref", "-d", "refs/heads/agent/x"]);
+        assert!(g.run(&["rev-parse", "--verify", "-q", "refs/remotes/origin/agent/x"]).is_ok());
+        let done = clean_up(&g, tree.to_str().unwrap(), "agent/x").unwrap();
+        assert!(done.problems.is_empty(), "{:?}", done.problems);
+        assert!(done.removed_tree && done.deleted_branch);
+        assert!(done.deleted_remote.is_empty(), "nothing was deleted there by us");
+        assert!(g.run(&["rev-parse", "--verify", "-q", "refs/remotes/origin/agent/x"]).is_err(), "the stale copy of the ref is gone");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -206,6 +206,7 @@ pub fn run() {
             commands::list_dir,
             host_ops::pr_list,
             host_ops::pr_view,
+            host_ops::pr_state,
             host_ops::pr_review,
             host_ops::pr_comment,
             host_ops::pr_merge,

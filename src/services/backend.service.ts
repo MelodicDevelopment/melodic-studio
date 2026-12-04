@@ -374,6 +374,12 @@ export interface HostCheck {
 	state: 'pass' | 'fail' | 'pending' | 'skipped';
 	url: string;
 }
+/** `pr_state`: open | merged | closed, and the last commit of its branch the host has ('' when it does not say). */
+export interface PrState {
+	state: 'open' | 'merged' | 'closed';
+	head: string;
+}
+
 export interface PrDetail {
 	summary: PrSummary;
 	body: string;
@@ -765,6 +771,8 @@ export class BackendService {
 	// ---- pull requests, issue actions, CI and Jira (host_ops.rs). Writes run only from explicit clicks. ----
 	prList(id: string, scope: PrScope) { return this.call<PrSummary[]>('pr_list', { id, scope }); }
 	prView(id: string, number: string) { return this.call<PrDetail>('pr_view', { id, number }); }
+	/** Where a pull request stands on the host and its branch's last commit. Reads only. */
+	prState(id: string, number: string) { return this.call<PrState>('pr_state', { id, number }); }
 	prReview(id: string, number: string, verdict: PrVerdict, body: string) { return this.call<void>('pr_review', { id, number, verdict, body }); }
 	prComment(id: string, number: string, body: string) { return this.call<void>('pr_comment', { id, number, body }); }
 	prMerge(id: string, number: string, method: MergeMethod, deleteBranch: boolean) { return this.call<void>('pr_merge', { id, number, method, deleteBranch }); }
@@ -1830,6 +1838,7 @@ class DemoBackend {
 			case 'host_repo_create':
 			case 'pr_list':
 			case 'pr_view':
+			case 'pr_state':
 			case 'pr_review':
 			case 'pr_comment':
 			case 'pr_merge':

@@ -132,6 +132,8 @@ function quiet(): void {
 	w.on('pipeline_review_diff', () => CHANGED);
 	w.on('pipeline_tests', () => [TARGET]);
 	w.on('pipeline_test_run', () => PASSED);
+	// The host's pull request, when one is asked about: still open.
+	w.on('pr_state', () => ({ state: 'open', head: '' }));
 }
 
 beforeEach(async () => {
@@ -1696,6 +1698,105 @@ describe('shipping by the repository\'s rule set', () => {
 		await agents.loadWorktrees();
 		await tick();
 		expect(w.sent('pipeline_clean').length).toBe(1);
+	});
+
+	test('a pull request squashed on the host is asked about, and once merged what the task left behind goes', async () => {
+		const id = await round({ when: 'ask' });
+		await pipes.ship(id);
+		const s = session(id);
+		let cleaned = false;
+		let state = { state: 'open', head: HEAD };
+		w.on('pipeline_clean', () => { cleaned = true; return { removedTree: true, deletedBranch: true, deletedRemote: [], problems: [] }; });
+		w.on('pr_state', () => state);
+		// Squashed: its commits never reach the main branch, so the worktree never reads as landed.
+		w.on('worktree_list', () => (cleaned ? [] : [{ path: s.cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 0, landed: false }]));
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pr_state').map((c) => c.args)).toEqual([{ id: s.repoId, number: '31' }]);
+		expect(w.sent('pipeline_clean')).toEqual([]);
+		// Merged now, but the host is not asked again within five minutes.
+		state = { state: 'merged', head: HEAD };
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pr_state').length).toBe(1);
+		await vi.advanceTimersByTimeAsync(5 * 60_000); // PR_ASK_EVERY_MS
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pr_state').length).toBe(2);
+		expect(w.sent('pipeline_clean').map((c) => c.args)).toEqual([{ id: s.repoId, cwd: s.cwd, branch: BRANCH }]);
+		expect(pipe(id).steps.ship.summary).toBe('Pull request #31 was merged on the host: its work is in the main branch.');
+	});
+
+	/** Shipped as pull request #31, then more work asked for: it waits at Ship again, the pull request having it. */
+	async function backAtShip(): Promise<string> {
+		const id = await round({ when: 'ask' });
+		await pipes.ship(id);
+		await pipes.message(id, 'The reviewer wants the helper renamed');
+		await tick();
+		await endTurn(id, { did: 'Renamed the helper.' });
+		await answerReview([]);
+		await tick(8);
+		expect(pipe(id).reason).toBe('ship');
+		return id;
+	}
+
+	test('Done on a pull request merged on the host meanwhile cleans up instead of opening another', async () => {
+		const id = await backAtShip();
+		const s = session(id);
+		const before = w.sent('pipeline_pr').length;
+		w.on('pr_state', () => ({ state: 'merged', head: HEAD }));
+		w.on('worktree_list', () => [{ path: s.cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 0, landed: false }]);
+		w.on('pipeline_clean', () => ({ removedTree: true, deletedBranch: true, deletedRemote: [], problems: [] }));
+		expect(await pipes.ship(id)).toBe(true);
+		expect(w.sent('pipeline_pr').length).toBe(before);
+		expect(w.sent('pipeline_clean').map((c) => c.args)).toEqual([{ id: s.repoId, cwd: s.cwd, branch: BRANCH }]);
+		expect(pipe(id).step).toBe('done');
+		expect(pipe(id).steps.ship.summary).toBe('Pull request #31 was merged on the host: its work is in the main branch.');
+	});
+
+	test('a task back at Ship whose pull request was squashed on the host is seen as shipped by itself', async () => {
+		const id = await backAtShip();
+		const s = session(id);
+		let cleaned = false;
+		w.on('pr_state', () => ({ state: 'merged', head: HEAD }));
+		w.on('worktree_list', () => (cleaned ? [] : [{ path: s.cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 0, landed: false }]));
+		w.on('pipeline_clean', () => { cleaned = true; return { removedTree: true, deletedBranch: true, deletedRemote: [], problems: [] }; });
+		await vi.advanceTimersByTimeAsync(5 * 60_000); // PR_ASK_EVERY_MS since it was last asked, if it was
+		await agents.loadWorktrees();
+		await tick();
+		expect(pipe(id).step).toBe('done');
+		expect(pipe(id).waiting).toBe(false);
+		expect(session(id).review).toBeFalsy();
+		expect(w.sent('pipeline_clean').length).toBe(1);
+	});
+
+	test('a merged pull request does not take work committed after it', async () => {
+		const id = await round({ when: 'ask' });
+		await pipes.ship(id);
+		const s = session(id);
+		w.on('pr_state', () => ({ state: 'merged', head: 'f'.repeat(40) }));
+		w.on('worktree_list', () => [{ path: s.cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 0, landed: false }]);
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pr_state').length).toBe(1);
+		expect(w.sent('pipeline_clean')).toEqual([]);
+	});
+
+	test('uncommitted work, or a host that cannot be asked, leaves the task alone', async () => {
+		const id = await round({ when: 'ask' });
+		await pipes.ship(id);
+		const s = session(id);
+		w.on('pr_state', () => { throw appError('auth', 'gh is not signed in. Run: gh auth login'); });
+		w.on('worktree_list', () => [{ path: s.cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 2, landed: false }]);
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pr_state')).toEqual([]);
+		w.on('worktree_list', () => [{ path: s.cwd, branch: BRANCH, head: HEAD, isMain: false, active: false, changes: 0, landed: false }]);
+		await agents.loadWorktrees();
+		await tick();
+		expect(w.sent('pr_state').length).toBe(1);
+		expect(w.sent('pipeline_clean')).toEqual([]);
+		expect(w.toasts.filter((t) => /not signed in/.test(t.message))).toEqual([]);
 	});
 
 	test('changing a repository\'s rule set to one that asks stops it shipping by itself', async () => {

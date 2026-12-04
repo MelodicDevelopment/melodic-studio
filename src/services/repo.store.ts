@@ -188,6 +188,8 @@ export class RepoStore {
 	readonly autoFetch = signal(readAutoFetch());
 	/** The fetch of ours that is going. It sets no `busy`: nothing waits on it except a fetch, pull or push the user starts meanwhile. */
 	private _quietFetch: Promise<void> | null = null;
+	/** Called after a fetch of ours brought the remote's state in (`AgentsStore` reads its worktrees again then). Keyed by name. */
+	readonly fetched = new Map<string, (id: string) => void>();
 	/** When a fetch of ours was last started, by repository, so one that fails (offline, a key that wants its passphrase) is not tried again at every poll. */
 	private readonly _fetchTried = new Map<string, number>();
 
@@ -282,6 +284,7 @@ export class RepoStore {
 			await this.refresh();
 			void this.loadBranches();
 			this.reloadCompare();
+			this.fetched.forEach((hook) => hook(id));
 		}
 	}
 

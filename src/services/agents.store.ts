@@ -21,7 +21,7 @@ import { Injectable, Injector } from '@melodicdev/core/injection';
 import { signal, computed } from '@melodicdev/core/signals';
 import { ToastService } from '@melodicdev/components/toast';
 import { DialogService } from '@melodicdev/components/dialog';
-import { BackendService, asAppError, isDesktop, type AgentDone, type AgentEvent, type AgentMode, type InvestigateApproval, type InvestigateProgress, type InvestigateStarted, type RunTarget, type Worktree, type WorktreeDiff } from './backend.service';
+import { BackendService, asAppError, isDesktop, type AgentDone, type AgentEvent, type AgentMode, type InvestigateApproval, type InvestigateProgress, type InvestigateStarted, type PrState, type RunTarget, type Worktree, type WorktreeDiff } from './backend.service';
 import { RepoStore } from './repo.store';
 import { SetupStore } from './setup.store';
 import { ExplorerStore } from './explorer.store';
@@ -242,6 +242,8 @@ const ALLOW_KEY = 'studio.investigate.allow';
 const MAX_CLEANUPS = 2;
 /** While a turn streams, its session is written at most this often; when the turn ends, at once. */
 const SAVE_EVERY_MS = 500;
+/** How often a task's pull request is asked about on the host while its commits are not in the main branch (`askPr`). */
+export const PR_ASK_EVERY_MS = 5 * 60_000;
 export const MAX_ATTEMPTS = 3;
 
 /** Tool inputs worth showing beside the tool name, in order of preference. */
@@ -467,6 +469,11 @@ function revive(saved: unknown[]): AgentSession[] {
 }
 
 /** The record of a pipeline the user took over, saying where its work ended up. The step it was taken over at stays. */
+/** A pipeline whose pull request may be looked up to see whether it was merged: done, or waiting at Ship with nothing going. */
+function prSettles(p: Pipeline): boolean {
+	return p.step === 'done' || (p.step === 'ship' && p.waiting);
+}
+
 function withShipped(was: Pipeline, summary: string): Pipeline {
 	return { ...was, steps: { ...was.steps, ship: { ...was.steps.ship, summary } } };
 }
@@ -604,6 +611,8 @@ export class AgentsStore {
 	readonly turnEnded = new Map<string, (id: string, ok: boolean, stopped: boolean) => void>();
 	/** Called when a task's work has landed: merged from here, or found in the main branch (`PipelineStore` cleans up then). */
 	readonly landed = new Map<string, (id: string) => void>();
+	/** When each session's pull request was last asked about on the host (`askPr`). */
+	private readonly _prAsked = new Map<string, number>();
 	/**
 	 * Images waiting in a composer: by session, and by `DRAFT_IMAGES` for the boxes that start one.
 	 * In memory only, like the text beside them, but they outlive the pane (rebuilt on a tab switch).
@@ -661,6 +670,8 @@ export class AgentsStore {
 
 	/** Called when anything showing agents appears (the Agents tab, the toolbar's board button). Safe to call again. */
 	async init(): Promise<void> {
+		// A pull request merged on the host shows once fetched: read the worktrees again then (`settleReviews`).
+		this.repos.fetched.set('agents', (id) => void (id === this.repos.repo()?.id && this.loadWorktrees()));
 		await this.restored;
 		await this.listen();
 		await this.loadWorktrees();
@@ -720,32 +731,83 @@ export class AgentsStore {
 			}
 		}
 		// A task shipped as a pull request keeps its worktree for the review's changes. Once its commits are in
-		// the main branch (merged on the host, then fetched), what is left of it goes. A squashed merge cannot
-		// be seen this way: Mark done cleans up after one.
-		for (const s of this.sessions()) {
-			const p = s.pipeline;
-			if (s.repoId !== repoId || !p?.pr || p.step !== 'done' || s.status === 'running' || p.steps.ship.summary.endsWith('in the main branch.')) {
-				continue;
-			}
-			const tree = trees.find((w) => !w.isMain && samePath(w.path, s.cwd));
-			if (tree && tree.changes === 0 && tree.landed && tree.head !== s.base) {
-				this.update(s.id, (x) => (x.pipeline ? { ...x, pipeline: { ...x.pipeline, steps: { ...x.pipeline.steps, ship: { ...x.pipeline.steps.ship, summary: `Pull request #${p.pr!.id} was merged: its work is in the main branch.` } } } } : x), false);
-				this.landed.forEach((hook) => hook(s.id));
-			}
-		}
+		// the main branch (merged on the host, then fetched), what is left of it goes. A squashed or rebased merge
+		// leaves other commits there, so the host is asked about its pull request (`askPr`).
 		// A task the user took over is cleaned up the same way once what it committed is in the main branch.
 		// Not one that committed nothing: an untouched worktree counts as landed, and the user may be about to work in it.
 		for (const s of this.sessions()) {
-			const was = s.tookOver;
-			if (s.repoId !== repoId || s.pipeline || !was || s.status === 'running' || was.steps.ship.summary.endsWith('in the main branch.')) {
+			const p = s.pipeline ?? s.tookOver;
+			if (s.repoId !== repoId || !p || s.status === 'running' || p.steps.ship.summary.endsWith('in the main branch.')) {
+				continue;
+			}
+			// A pipeline that is still going has its own ship step; only one done, or waiting at Ship, with a pull request is looked after here.
+			if (s.pipeline && (!s.pipeline.pr || !prSettles(s.pipeline))) {
 				continue;
 			}
 			const tree = trees.find((w) => !w.isMain && samePath(w.path, s.cwd));
-			if (tree && tree.changes === 0 && tree.landed && tree.head !== s.base) {
-				this.update(s.id, (x) => (x.tookOver ? { ...x, tookOver: withShipped(x.tookOver, 'Its work is in the main branch.') } : x), false);
-				this.landed.forEach((hook) => hook(s.id));
+			if (!tree || tree.changes !== 0 || tree.head === s.base) {
+				continue;
+			}
+			if (tree.landed) {
+				this.prLanded(s.id, p.pr ? `Pull request #${p.pr.id} was merged: its work is in the main branch.` : 'Its work is in the main branch.');
+			} else if (p.pr) {
+				void this.askPr(s.id, p.pr.id, tree.head);
 			}
 		}
+	}
+
+	/**
+	 * Ask the host, through the user's own gh / az / glab, whether a task's pull request was merged: a squash or
+	 * rebase merge leaves its commits out of the main branch, so `Worktree.landed` never says so. At most every
+	 * `PR_ASK_EVERY_MS` per session. Only a merged pull request whose branch ends at the worktree's commit counts,
+	 * so work committed after it was merged is never deleted. A tool that is missing or signed out says nothing:
+	 * Mark done still cleans up.
+	 */
+	private async askPr(id: string, number: string, head: string): Promise<void> {
+		const last = this._prAsked.get(id);
+		if (last !== undefined && Date.now() - last < PR_ASK_EVERY_MS) {
+			return;
+		}
+		this._prAsked.set(id, Date.now());
+		const s = this.find(id);
+		if (!s) {
+			return;
+		}
+		let answer: PrState;
+		try {
+			answer = await this.backend.prState(s.repoId, number);
+		} catch {
+			return;
+		}
+		if (answer.state !== 'merged' || !answer.head || answer.head !== head) {
+			return;
+		}
+		// The world may have moved while the host answered: the worktree must still be as it was asked about.
+		const now = this.find(id);
+		const p = now?.pipeline ?? now?.tookOver;
+		const tree = this.worktrees().find((w) => !w.isMain && now && samePath(w.path, now.cwd));
+		if (!now || !p || now.status === 'running' || (now.pipeline && !prSettles(now.pipeline)) || p.steps.ship.summary.endsWith('in the main branch.') || !tree || tree.changes !== 0 || tree.head !== head) {
+			return;
+		}
+		this.prLanded(id, `Pull request #${number} was merged on the host: its work is in the main branch.`);
+	}
+
+	/** A task's work is in the main branch: say so on its Ship step, and let what is left of it be cleaned up. */
+	private prLanded(id: string, summary: string): void {
+		this._prAsked.delete(id);
+		this.update(
+			id,
+			(x) => {
+				const p = x.pipeline;
+				if (p && p.step !== 'done') {
+					// Waiting at Ship again after more work, which the pull request had: it has shipped.
+					return { ...settledOf(x), pipeline: { ...p, step: 'done', waiting: false, note: null, steps: { ...p.steps, ship: { ...p.steps.ship, state: 'done', summary } } } };
+				}
+				return p ? { ...x, pipeline: withShipped(p, summary) } : x.tookOver ? { ...x, tookOver: withShipped(x.tookOver, summary) } : x;
+			},
+			false
+		);
+		this.landed.forEach((hook) => hook(id));
 	}
 
 	/**

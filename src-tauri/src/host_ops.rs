@@ -441,6 +441,67 @@ fn pr_view_of(g: &Git, number: &str) -> Result<PrDetail> {
     }
 }
 
+/// Where a task's pull request stands, asked when its commits are not in the main branch: a squashed or
+/// rebased merge on the host leaves other commits there, which `Worktree.landed` cannot see.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PrState {
+    /// open | merged | closed
+    pub state: String,
+    /// The last commit of its branch the host has; empty when it does not say.
+    pub head: String,
+}
+
+fn pr_state_args(target: &Target, number: &str) -> Result<Vec<String>> {
+    Ok(match target {
+        Target::GitHub { .. } => vec!["pr".into(), "view".into(), number.into(), target.repo_arg(), "--json=state,headRefOid".into()],
+        Target::Azure { .. } => {
+            let (org, _, _) = azure_parts(target)?;
+            [s(&["repos", "pr", "show"]), vec![format!("--id={number}"), format!("--org={org}"), "--detect=false".into(), "--output=json".into()]].concat()
+        }
+        Target::GitLab { .. } => vec!["mr".into(), "view".into(), number.into(), target.repo_arg(), "--output=json".into()],
+        Target::None => return Err(AppError::msg("This host has no command-line tool")),
+    })
+}
+
+fn parse_pr_state(target: &Target, json: &str) -> Result<PrState> {
+    let tool = target.program().unwrap_or("the host's tool");
+    let v: Value = serde_json::from_str(json).map_err(|_| unexpected(tool))?;
+    let (state, head) = match target {
+        Target::GitHub { .. } => (text(&v, "state").to_lowercase(), text(&v, "headRefOid")),
+        Target::Azure { .. } => (
+            match v["status"].as_str().unwrap_or("") {
+                "completed" => "merged",
+                "abandoned" => "closed",
+                _ => "open",
+            }
+            .to_string(),
+            text(&v["lastMergeSourceCommit"], "commitId"),
+        ),
+        Target::GitLab { .. } => (
+            match v["state"].as_str().unwrap_or("") {
+                "opened" => "open",
+                "merged" => "merged",
+                _ => "closed",
+            }
+            .to_string(),
+            text(&v, "sha"),
+        ),
+        Target::None => return Err(unexpected(tool)),
+    };
+    if !matches!(state.as_str(), "open" | "merged" | "closed") {
+        return Err(unexpected(tool));
+    }
+    Ok(PrState { state, head })
+}
+
+fn pr_state_of(g: &Git, number: &str) -> Result<PrState> {
+    check_number(number)?;
+    let (_, target) = remote(g)?;
+    let program = require(&target)?;
+    parse_pr_state(&target, &run_ok(&g.dir, program, &pr_state_args(&target, number)?, None, STATUS_TIMEOUT)?)
+}
+
 /// approve | request-changes | comment. `body` may be empty for an approval.
 fn pr_review_of(g: &Git, number: &str, verdict: &str, body: &str) -> Result<()> {
     check_number(number)?;
@@ -927,6 +988,13 @@ pub async fn pr_view(state: State<'_, AppState>, id: String, number: String) -> 
     blocking(move || pr_view_of(&g, &number)).await
 }
 
+/// Where a pull request stands (open, merged, closed) and its branch's last commit. Reads only.
+#[tauri::command]
+pub async fn pr_state(state: State<'_, AppState>, id: String, number: String) -> Result<PrState> {
+    let (g, _) = crate::commands::main_repo(&state, &id)?;
+    blocking(move || pr_state_of(&g, &number)).await
+}
+
 /// Publishes a review. Only the review box's buttons call this.
 #[tauri::command]
 pub async fn pr_review(state: State<'_, AppState>, id: String, number: String, verdict: String, body: String) -> Result<()> {
@@ -1022,6 +1090,30 @@ mod tests {
 
     fn sample(name: &str) -> String {
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/host").join(name)).unwrap()
+    }
+
+    #[test]
+    fn a_pull_requests_state() {
+        let gh = Target::GitHub { domain: "github.com".into(), repo: "o/r".into() };
+        assert_eq!(pr_state_args(&gh, "31").unwrap(), vec!["pr", "view", "31", "--repo=o/r", "--json=state,headRefOid"]);
+        assert_eq!(parse_pr_state(&gh, r#"{"headRefOid":"abc123","state":"MERGED"}"#).unwrap(), PrState { state: "merged".into(), head: "abc123".into() });
+        assert_eq!(parse_pr_state(&gh, r#"{"headRefOid":"abc","state":"OPEN"}"#).unwrap().state, "open");
+        assert!(parse_pr_state(&gh, r#"{"state":"SOMETHING"}"#).is_err(), "a state we do not know is not taken as one");
+        assert!(parse_pr_state(&gh, "not json").is_err());
+
+        let az = Target::Azure { org_url: "https://dev.azure.com/org".into(), project: "P".into(), repo: "R".into() };
+        let args = pr_state_args(&az, "7").unwrap();
+        assert!(args.contains(&"--id=7".to_string()) && args.contains(&"--org=https://dev.azure.com/org".to_string()));
+        let done = r#"{"pullRequestId":7,"status":"completed","lastMergeSourceCommit":{"commitId":"def456"}}"#;
+        assert_eq!(parse_pr_state(&az, done).unwrap(), PrState { state: "merged".into(), head: "def456".into() });
+        assert_eq!(parse_pr_state(&az, r#"{"status":"abandoned"}"#).unwrap().state, "closed");
+        assert_eq!(parse_pr_state(&az, r#"{"status":"active"}"#).unwrap(), PrState { state: "open".into(), head: String::new() });
+
+        let gl = Target::GitLab { domain: "gitlab.com".into(), path: "g/p".into() };
+        assert_eq!(pr_state_args(&gl, "3").unwrap(), vec!["mr", "view", "3", "--repo=g/p", "--output=json"]);
+        assert_eq!(parse_pr_state(&gl, r#"{"iid":3,"state":"merged","sha":"0a1b"}"#).unwrap(), PrState { state: "merged".into(), head: "0a1b".into() });
+        assert_eq!(parse_pr_state(&gl, r#"{"state":"opened","sha":"0a1b"}"#).unwrap().state, "open");
+        assert!(pr_state_args(&Target::None, "3").is_err());
     }
 
     #[test]
