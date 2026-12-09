@@ -4,7 +4,8 @@ import { ToastService } from '@melodicdev/components/toast';
 import { RepoStore } from '../../services/repo.store';
 import { HostWorkStore } from '../../services/host-work.store';
 import { HostStore } from '../../services/host.store';
-import { AgentsStore } from '../../services/agents.store';
+import { AgentsStore, type AgentSession } from '../../services/agents.store';
+import { samePath } from '../../shared/paths';
 import { isDesktop, isMac, isWindows, type Branch, type OpenTarget, type RepoSummary, type Worktree } from '../../services/backend.service';
 import { groupByOrigin, type HostGroup } from '../../shared/repo-groups';
 import { toolbarTemplate } from './toolbar.template';
@@ -48,6 +49,19 @@ export class ToolbarComponent {
 	readonly mac = isDesktop() && isMac();
 	/** What this platform calls opening a folder in its file manager. */
 	readonly reveal = isMac() ? 'Reveal in Finder' : isWindows() ? 'Show in File Explorer' : 'Show in file manager';
+
+	/**
+	 * The agent whose worktree is on screen (Changes, History and Files show it then), newest first when
+	 * several share it: the way back to its pane, where a task's pipeline is.
+	 */
+	get task(): AgentSession | null {
+		const repo = this.store.repo();
+		if (!repo?.worktree) {
+			return null;
+		}
+		const found = this.agents.sessions().filter((s) => s.repoId === repo.id && s.isolated && samePath(s.cwd, repo.worktree));
+		return found.sort((a, b) => b.updated - a.updated)[0] ?? null;
+	}
 
 	get repos(): RepoSummary[] {
 		const q = this.repoFilter.trim().toLowerCase();

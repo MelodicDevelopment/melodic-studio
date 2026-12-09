@@ -6,6 +6,7 @@ import { ReviewMemoryStore } from '../../services/review-memory.store';
 import { looksLikeFeedback } from '../../shared/review';
 import { wordCount } from '../../shared/brief';
 import { allLinks, lastLinks, linkLabel } from '../../shared/links';
+import { sizeText } from '../../shared/images';
 import { AiFeaturesStore } from '../../services/ai-features.store';
 import { RepoStore } from '../../services/repo.store';
 import { WorkspaceStore } from '../../services/workspace.store';
@@ -370,7 +371,9 @@ function itemView(self: AgentSessionComponent, s: AgentSession, item: AgentItem,
 	}
 	// A problem someone else found, passed on to the agent: the review can learn from it, on a click.
 	const teach = item.kind === 'user' && s.kind === 'task' && looksLikeFeedback(item.text);
-	return html`<div class="msg ${item.kind}">${item.text}${item.images?.length ? html`<div class="shots">${item.images.map((name) => sentShot(self, s.id, name))}</div>` : ''}${teach
+	return html`<div class="msg ${item.kind}">${item.text}${item.images?.length ? html`<div class="shots">${item.images.map((name) => sentShot(self, s.id, name))}</div>` : ''}${item.files?.length
+		? html`<div class="shots">${item.files.map((f) => html`<span class="sent-file" title="Sent with this message. Claude reads it from the app's data folder."><ml-icon icon="file" size="sm"></ml-icon><span class="name">${f.label}</span><span class="size">${sizeText(f.size)}</span></span>`)}</div>`
+		: ''}${teach
 		? html`<button class="teach" title="If this is a problem the review should have found, it can learn to: it reviews that commit again and writes itself a check" @click=${() => self.reportMiss(s, item.text)}><ml-icon icon="graduation-cap" size="sm"></ml-icon>Teach the review this</button>`
 		: ''}</div>`;
 }
@@ -1034,6 +1037,27 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 		}
 		.msg .shots:first-child {
 			margin-top: 0;
+		}
+		.sent-file {
+			display: inline-flex;
+			align-items: center;
+			gap: 6px;
+			max-width: 100%;
+			padding: 4px 10px;
+			border-radius: 6px;
+			border: 1px solid var(--ml-color-border);
+			background: var(--ml-color-surface);
+			font-size: 12px;
+		}
+		.sent-file .name {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.sent-file .size,
+		.sent-file ml-icon {
+			flex: none;
+			color: var(--ml-color-text-muted);
 		}
 		.shot {
 			position: relative;

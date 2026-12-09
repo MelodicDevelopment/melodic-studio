@@ -252,6 +252,19 @@ describe('the list the count opens', () => {
 		expect(shown.indexOf('Repeat mode')).toBeGreaterThan(shown.indexOf('Working · 1'));
 	});
 
+	test('a task’s row shows where its pipeline is', async () => {
+		const el = await control([
+			session({ id: 'plan', title: 'Has a plan', pipeline: withStep({ ...newPipeline('bug'), waiting: true, note: 'Approve the plan to start coding.', reason: 'approve' }, 'plan', { state: 'you' }) }),
+			session({ id: 'open', title: 'Open-ended', review: true }),
+		]);
+		await openList(el);
+		// What it waits for is the row's own line under it: said once.
+		expect(read(find(row(el, 'Has a plan'), '.track')!)).toBe('Plan');
+		expect(read(row(el, 'Has a plan')).split('Approve the plan to start coding.').length).toBe(2);
+		expect(all(row(el, 'Has a plan'), '.track .st').map((m) => m.className)).toEqual(['st st-you', 'st st-next', 'st st-next', 'st st-next', 'st st-next', 'st st-next']);
+		expect(find(row(el, 'Open-ended'), '.track')).toBeNull();
+	});
+
 	test('a row says how it stands, where it is and what it needs', async () => {
 		const el = await control(
 			[

@@ -15,7 +15,7 @@ import { fileName, relativeTime } from '../../shared/format';
 import { workspace, type Conversation } from '../../services/workspace.store';
 import { BUCKETS, bucketOf, mostPressing, type Bucket } from '../../shared/attention';
 import { CONV_STATE_LABELS } from '../workspace/conversation-state';
-import { convAgentState, stateStyles, timesLine } from './agent-state';
+import { convAgentState, stateStyles, stepTrack, timesLine } from './agent-state';
 
 type DialogId = Parameters<DialogService['close']>[0];
 
@@ -99,9 +99,15 @@ function rowsOf(self: AgentsComponent): { rows: Row[]; hidden: number } {
  * The line under a session's name: what it needs from the user, what it is doing, or what it did
  * (from its brief, `shared/brief.ts`), else the branch as before. The branch is in the tooltip.
  */
+/** What a session's row says under its name: what it needs, is doing or did. */
+function saidBy(s: AgentSession): string {
+	const sum = summary(s);
+	return sum.needs ?? sum.now ?? sum.did ?? '';
+}
+
 function stateLine(s: AgentSession) {
 	const sum = summary(s);
-	const said = sum.needs ?? sum.now ?? sum.did;
+	const said = saidBy(s);
 	if (!said || s.kind === 'investigate') {
 		return '';
 	}
@@ -127,6 +133,7 @@ function sessionRow(self: AgentsComponent, s: AgentSession, nested: boolean) {
 						? ''
 						: html`<button class="x" title="Forget this agent (its repository is no longer in Melodic Studio)" @click=${(e: Event) => (e.stopPropagation(), agents.remove(s, false))}><ml-icon icon="x" size="xs"></ml-icon></button>`}
 			</div>
+			${s.pipeline && s.pipeline.step !== 'done' ? html`<div class="meta steps">${stepTrack(s, saidBy(s))}</div>` : ''}
 			<div class="meta" title=${s.kind === 'task' ? (s.branch ?? 'detached') : ''}>
 				${s.kind === 'investigate'
 					? html`<ml-icon icon="sparkle" size="xs"></ml-icon><span class="branch said ${state}">${stateLabel(s)}</span>`
@@ -693,6 +700,13 @@ function newMenu(self: AgentsComponent) {
 			padding-left: 24px;
 			font-size: 11px;
 			color: var(--ml-color-text-muted);
+		}
+		/* A task's pipeline: where it is, on a line of its own above what it says. */
+		.meta.steps {
+			margin-top: 3px;
+		}
+		.sel .track .at {
+			color: inherit;
 		}
 		/* What it needs, what it is doing, or what it did: one line, cut at the end. */
 		.meta .line {

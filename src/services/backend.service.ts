@@ -79,6 +79,8 @@ export interface AgentRunOptions {
 	investigate?: { target: string | null };
 	/** Images that go with the message, by the names they were saved under for this session (`agentImageSave`). */
 	images?: string[];
+	/** Any other files that go with it: the name each was saved under (`agentFileSave`), and what the user's file is called. */
+	files?: { name: string; label: string }[];
 }
 /** A test run in an agent's worktree (src-tauri/src/pipeline.rs). `output` is the end of what it printed. */
 export interface PipelineTestRun {
@@ -691,8 +693,10 @@ export class BackendService {
 	agentImageSave(id: string, name: string, data: string) { return this.call<void>('agent_image_save', { id, name, data }); }
 	/** An attached image, in base64. */
 	agentImageRead(id: string, name: string) { return this.call<string>('agent_image_read', { id, name }); }
-	/** An image file dropped on the window, in base64. Rejects for a file that is not named as an image. */
-	agentImageFile(path: string) { return this.call<{ mediaType: string; data: string }>('agent_image_file', { path }); }
+	/** Keep a file that is not an image, attached to a message of a session; `data` is base64. It is deleted with the session. */
+	agentFileSave(id: string, name: string, data: string) { return this.call<void>('agent_file_save', { id, name, data }); }
+	/** A file dropped on the window, in base64, with its own name. `mediaType` is set when it is named as an image. */
+	agentFileDropped(path: string) { return this.call<{ name: string; mediaType: string; data: string }>('agent_file_dropped', { path }); }
 	agentStart(id: string, cwd: string, key: string, prompt: string, mode: AgentMode, resume: string | null, options: AgentRunOptions | null = null) { return this.call<void>('agent_start', { id, cwd, key, prompt, mode, resume, options }); }
 	agentStop(key: string) { return this.call<void>('agent_stop', { key }); }
 	/** Null when no server for that language is installed (and always in the browser preview). */
@@ -1675,6 +1679,9 @@ class DemoBackend {
 			// The preview keeps attached images only while the page is open.
 			case 'agent_image_save':
 				this.demoImages.set(`${args.id}/${args.name}`, String(args.data));
+				return;
+			// Nothing reads an attached file back in the preview: its pretend agent only hears of it.
+			case 'agent_file_save':
 				return;
 			case 'agent_image_read': {
 				const data = this.demoImages.get(`${args.id}/${args.name}`);

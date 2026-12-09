@@ -3,18 +3,19 @@ import { Service } from '@melodicdev/core/injection';
 import { html, css } from '@melodicdev/core/template';
 import { AgentsStore } from '../../services/agents.store';
 import { isDesktop } from '../../services/backend.service';
-import { imagesIn } from '../../services/agent-images';
-import { IMAGE_TYPES } from '../../shared/images';
+import { filesIn } from '../../services/agent-images';
+import { sizeText } from '../../shared/images';
 import { hits } from '../../shared/hit';
 
 /**
- * The images waiting to go with a message to Claude, wherever one is written: a session's
- * composer, the new-task dialog, a new question, a bug to investigate, an issue's task.
- * It shows them as thumbnails and takes new ones for its `box` (a session's id, or one of
- * `DRAFT_IMAGES` while there is no session yet; `AgentsStore.attached` holds them): pasted
- * while the keyboard is in its `zone`, or dropped on it. The zone is the element this sits
- * in unless one is given. With `pick` it also shows the Image button under the thumbnails;
- * where that button belongs in a row of others, `ms-attach-button` is that button alone.
+ * The images and files waiting to go with a message to Claude, wherever one is written: a
+ * session's composer, the new-task dialog, a new question, a bug to investigate, an issue's
+ * task. It shows an image as a thumbnail and any other file by its name and size, and takes
+ * new ones for its `box` (a session's id, or one of `DRAFT_IMAGES` while there is no session
+ * yet; `AgentsStore.attached` holds them): pasted while the keyboard is in its `zone`, or
+ * dropped on it. The zone is the element this sits in unless one is given. With `pick` it also
+ * shows the Attach button under them; where that button belongs in a row of others,
+ * `ms-attach-button` is that button alone.
  *
  * `<ms-attach .box=${DRAFT_IMAGES.task} .pick=${true}></ms-attach>`
  */
@@ -32,20 +33,29 @@ import { hits } from '../../shared/hit';
 			${waiting.length || adding || self.dropping
 				? html`
 					<div class="shots">
-						${waiting.map(
-							(a) => html`
-								<span class="shot">
-									<img src=${a.url} alt="Image to send" />
-									<button title="Remove this image" aria-label="Remove this image" @click=${() => agents.detach(self.box, a.name)}><ml-icon icon="x" size="xs"></ml-icon></button>
-								</span>
-							`
+						${waiting.map((a) =>
+							a.file
+								? html`
+									<span class="shot file" title=${a.file.label}>
+										<ml-icon icon="file" size="sm"></ml-icon>
+										<span class="name">${a.file.label}</span>
+										<span class="size">${sizeText(a.file.size)}</span>
+										<button title="Remove this file" aria-label=${`Remove ${a.file.label}`} @click=${() => agents.detach(self.box, a.name)}><ml-icon icon="x" size="xs"></ml-icon></button>
+									</span>
+								`
+								: html`
+									<span class="shot">
+										<img src=${a.url} alt="Image to send" />
+										<button title="Remove this image" aria-label="Remove this image" @click=${() => agents.detach(self.box, a.name)}><ml-icon icon="x" size="xs"></ml-icon></button>
+									</span>
+								`
 						)}
 						${adding ? html`<span class="shot wait"><ml-spinner size="sm"></ml-spinner></span>` : ''}
-						${self.dropping ? html`<span class="shot wait drop"><ml-icon icon="image" size="sm"></ml-icon>Drop the image here</span>` : ''}
+						${self.dropping ? html`<span class="shot wait drop"><ml-icon icon="paperclip" size="sm"></ml-icon>Drop to attach</span>` : ''}
 					</div>
 				`
 				: ''}
-			${self.pick ? html`<div class="row"><ms-attach-button .box=${self.box}></ms-attach-button><span class="hint">or paste a screenshot, or drop an image here</span></div>` : ''}
+			${self.pick ? html`<div class="row"><ms-attach-button .box=${self.box}></ms-attach-button><span class="hint">any file: pick it, drop it here, or paste a screenshot</span></div>` : ''}
 		`;
 	},
 	styles: () => css`
@@ -95,6 +105,29 @@ import { hits } from '../../shared/hit';
 		}
 		.shot button:focus-visible {
 			outline: 2px solid var(--ml-color-primary);
+		}
+		.shot.file {
+			flex-direction: column;
+			justify-content: center;
+			gap: 2px;
+			box-sizing: border-box;
+			height: 64px;
+			max-width: 180px;
+			padding: 0 12px;
+			border-radius: 6px;
+			border: 1px solid var(--ml-color-border);
+			background: var(--ml-color-surface);
+			font-size: 12px;
+		}
+		.shot.file .name {
+			max-width: 100%;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.shot.file .size,
+		.shot.file ml-icon {
+			color: var(--ml-color-text-muted);
 		}
 		.shot.wait {
 			align-items: center;
@@ -175,12 +208,12 @@ export class AttachComponent {
 		this.elementRef.toggleAttribute('hidden', !this.pick && !this.dropping && !agents.attached()[this.box]?.length && !agents.attaching()[this.box]);
 	}
 
-	/** A screenshot on the clipboard goes with the message; text is pasted as ever. */
+	/** A screenshot or a copied file on the clipboard goes with the message; text is pasted as ever. */
 	private readonly paste = (e: ClipboardEvent): void => {
-		const images = imagesIn(e.clipboardData);
-		if (images.length && this.mine(e)) {
+		const files = filesIn(e.clipboardData);
+		if (files.length && this.mine(e)) {
 			e.preventDefault();
-			void this.agents.attach(this.box, images);
+			void this.agents.attach(this.box, files);
 		}
 	};
 
@@ -240,19 +273,19 @@ export class AttachComponent {
 		}
 		e.preventDefault();
 		this.dropping = false;
-		const images = imagesIn(e.dataTransfer);
-		if (images.length) {
-			void this.agents.attach(this.box, images);
+		const files = filesIn(e.dataTransfer);
+		if (files.length) {
+			void this.agents.attach(this.box, files);
 		}
 	};
 }
 
-/** The Image button of a composer: picks image files for `box`. */
+/** The Attach button of a composer: picks files of any kind for `box`. */
 @MelodicComponent({
 	selector: 'ms-attach-button',
 	template: (self: AttachButtonComponent) => html`
-		<input type="file" accept=${Object.keys(IMAGE_TYPES).join(',')} multiple hidden @change=${self.picked} />
-		<ml-button variant="ghost" size="sm" title="Attach an image. You can also paste one, or drop it here." @ml:click=${() => self.choose()}><ml-icon slot="icon-start" icon="paperclip" size="sm"></ml-icon>Image</ml-button>
+		<input type="file" multiple hidden @change=${self.picked} />
+		<ml-button variant="ghost" size="sm" title="Attach files of any kind: images, documents, logs. You can also drop them here, or paste a screenshot." @ml:click=${() => self.choose()}><ml-icon slot="icon-start" icon="paperclip" size="sm"></ml-icon>Attach</ml-button>
 	`,
 	styles: () => css`
 		:host {

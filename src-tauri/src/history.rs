@@ -5,6 +5,8 @@
 //!
 //! Images the user attached to a message are files too, in `agent-sessions/<id>.images/`:
 //! a transcript names them, and the turn that sends them reads them here (`agent.rs`).
+//! Any other file attached to a message is kept the same way in `agent-sessions/<id>.files/`,
+//! under a name of ours; Claude is told where it is and reads it itself.
 
 use crate::error::{AppError, Result};
 use base64::Engine;
@@ -46,6 +48,14 @@ fn file(dir: &Path, id: &str) -> Result<PathBuf> {
 fn images(dir: &Path, id: &str) -> Result<PathBuf> {
     Ok(file(dir, id)?.with_extension("images"))
 }
+
+/// The folder of the other files attached to a session's messages, beside its file.
+fn files(dir: &Path, id: &str) -> Result<PathBuf> {
+    Ok(file(dir, id)?.with_extension("files"))
+}
+
+/// One attached file that is not an image may be this large. It crosses to the window and back in base64.
+pub const MAX_FILE: usize = 20_000_000;
 
 /// One image may be this large. The API takes 5 MB of base64, which is 3.75 MB of image.
 pub const MAX_IMAGE: usize = 3_700_000;
@@ -97,6 +107,47 @@ pub fn image_read(dir: &Path, id: &str, name: &str) -> Result<Vec<u8>> {
     std::fs::read(&path).map_err(|e| AppError::msg(format!("{}: {e}", path.display())))
 }
 
+/// An attached file's name is ours too (the window makes it up): letters, digits and `-`, then
+/// at most the extension the user's file had, in lower case, so Claude knows what it is reading.
+fn file_name(name: &str) -> Result<()> {
+    let (stem, ext) = name.split_once('.').unwrap_or((name, "a"));
+    let stem_ok = !stem.is_empty() && stem.len() <= 64 && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let ext_ok = !ext.is_empty() && ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if stem_ok && ext_ok && !stem.starts_with('-') {
+        Ok(())
+    } else {
+        Err(AppError::msg(format!("\"{name}\" is not an attached file's name")))
+    }
+}
+
+/// Keep a file the user attached to a message of this session.
+pub fn file_save(history: &History, id: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    let folder = files(&history.dir, id)?;
+    file_name(name)?;
+    if bytes.len() > MAX_FILE {
+        return Err(AppError::msg("That file is too large to attach"));
+    }
+    let said = |e: std::io::Error| AppError::msg(format!("{}: {e}", folder.display()));
+    std::fs::create_dir_all(&folder).map_err(said)?;
+    std::fs::write(folder.join(name), bytes).map_err(said)
+}
+
+/// Where an attached file is, for Claude to read. An error when it was never saved.
+pub fn file_path(dir: &Path, id: &str, name: &str) -> Result<PathBuf> {
+    file_name(name)?;
+    let path = files(dir, id)?.join(name);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(AppError::msg(format!("{}: the attached file is not there", path.display())))
+    }
+}
+
+/// The folder of a session's attached files, when it has any: what its turns may read outside the checkout.
+pub fn files_dir(dir: &Path, id: &str) -> Option<PathBuf> {
+    files(dir, id).ok().filter(|folder| folder.is_dir())
+}
+
 pub fn load(dir: &Path) -> Result<Stored> {
     let mut stored = Stored::default();
     let entries = match std::fs::read_dir(dir) {
@@ -122,8 +173,9 @@ pub fn save(history: &History, id: &str, session: Option<&str>) -> Result<()> {
     let path = file(&history.dir, id)?;
     let _one = history.lock.lock().unwrap_or_else(|e| e.into_inner());
     let Some(text) = session else {
-        // Its images go with it.
+        // Its images and files go with it.
         let _ = std::fs::remove_dir_all(path.with_extension("images"));
+        let _ = std::fs::remove_dir_all(path.with_extension("files"));
         return match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AppError::msg(format!("{}: {e}", path.display()))),
             _ => Ok(()),
@@ -162,34 +214,61 @@ pub async fn agent_image_read(history: State<'_, History>, id: String, name: Str
     Ok(base64::engine::general_purpose::STANDARD.encode(image_read(&history.dir, &id, &name)?))
 }
 
-#[derive(Serialize)]
+/// `data` is the file in base64.
+#[tauri::command]
+pub async fn agent_file_save(history: State<'_, History>, id: String, name: String, data: String) -> Result<()> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|_| AppError::msg("That file did not arrive whole"))?;
+    file_save(&history, &id, &name, &bytes)
+}
+
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Dropped {
-    /// What the file's extension says it is; the window decodes it and decides.
+    /// The file's own name, without its folders.
+    pub name: String,
+    /// For a file named as an image, what its extension says it is (the window decodes it and decides); else empty.
     pub media_type: String,
     pub data: String,
 }
 
-/// An image file the user dropped on a session, in base64. Only files named as images are read.
-#[tauri::command]
-pub async fn agent_image_file(path: String) -> Result<Dropped> {
-    let file = Path::new(&path);
-    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let media_type = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "heic" | "heif" => "image/heic",
-        "tif" | "tiff" => "image/tiff",
-        "bmp" => "image/bmp",
-        _ => return Err(AppError::msg("Only images can be attached")),
-    };
-    let said = |e: std::io::Error| AppError::msg(format!("{}: {e}", file.display()));
-    if std::fs::metadata(file).map_err(said)?.len() > MAX_DROPPED {
-        return Err(AppError::msg("That image is too large to attach"));
+/// What a dropped file's extension says of it, when that is an image the web view may be able to decode.
+fn image_named(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_string_lossy().to_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "heic" | "heif" => Some("image/heic"),
+        "tif" | "tiff" => Some("image/tiff"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
     }
-    Ok(Dropped { media_type: media_type.into(), data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(file).map_err(said)?) })
+}
+
+/// A file the user dropped on a box that writes to Claude, in base64.
+pub fn dropped(file: &Path) -> Result<Dropped> {
+    let said = |e: std::io::Error| AppError::msg(format!("{}: {e}", file.display()));
+    let about = std::fs::metadata(file).map_err(said)?;
+    if about.is_dir() {
+        return Err(AppError::msg("A folder cannot be attached. Drop the files in it instead."));
+    }
+    if !about.is_file() {
+        return Err(AppError::msg("That is not a file"));
+    }
+    let image = image_named(file);
+    // An image is made smaller by the window, so it may start out larger than what is sent.
+    let most = if image.is_some() { MAX_DROPPED } else { MAX_FILE as u64 };
+    if about.len() > most {
+        return Err(AppError::msg(format!("That file is too large to attach ({} MB at most)", most / 1_000_000)));
+    }
+    let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok(Dropped { name, media_type: image.unwrap_or_default().into(), data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(file).map_err(said)?) })
+}
+
+/// A file the user dropped on the window, by the path the drop came with.
+#[tauri::command]
+pub async fn agent_file_dropped(path: String) -> Result<Dropped> {
+    dropped(Path::new(&path))
 }
 
 #[cfg(test)]
@@ -221,6 +300,49 @@ mod tests {
         save(&h, "s-1", None).unwrap();
         assert!(image_read(&h.dir, "s-1", "a1.png").is_err());
         assert!(!h.dir.join("s-1.images").exists());
+        let _ = std::fs::remove_dir_all(h.dir.parent().unwrap());
+    }
+
+    #[test]
+    fn files_are_kept_beside_the_session_and_go_with_it() {
+        let h = scratch("files");
+        save(&h, "s-1", Some("{}")).unwrap();
+        assert!(files_dir(&h.dir, "s-1").is_none(), "no folder until something is attached");
+        file_save(&h, "s-1", "a1.pdf", b"%PDF-1.7").unwrap();
+        file_save(&h, "s-1", "b2", b"no extension").unwrap();
+        let path = file_path(&h.dir, "s-1", "a1.pdf").unwrap();
+        assert!(path.ends_with("s-1.files/a1.pdf"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7");
+        assert!(files_dir(&h.dir, "s-1").unwrap().ends_with("s-1.files"));
+        assert!(file_path(&h.dir, "s-1", "never.txt").is_err(), "a file that was not saved");
+        assert_eq!(load(&h.dir).unwrap().sessions, ["{}"]);
+
+        // The name is ours and stays in the folder.
+        for name in ["../a.txt", "a/b.txt", "a\\b.txt", "", ".env", "a b.txt", "a.TXT", "-a.txt", "a.", "a..txt", "a.tar.gz", "a.t*t"] {
+            assert!(file_save(&h, "s-1", name, b"x").is_err(), "{name:?}");
+            assert!(file_path(&h.dir, "s-1", name).is_err(), "{name:?}");
+        }
+        assert!(file_save(&h, "../s", "a.txt", b"x").is_err());
+        assert!(file_save(&h, "s-1", "big.bin", &vec![0; MAX_FILE + 1]).is_err());
+
+        save(&h, "s-1", None).unwrap();
+        assert!(!h.dir.join("s-1.files").exists());
+        let _ = std::fs::remove_dir_all(h.dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_dropped_file_is_read_whatever_it_is() {
+        let h = scratch("dropped");
+        std::fs::create_dir_all(&h.dir).unwrap();
+        let notes = h.dir.join("Meeting notes.md");
+        std::fs::write(&notes, "# Notes").unwrap();
+        let read = dropped(&notes).unwrap();
+        assert_eq!((read.name.as_str(), read.media_type.as_str(), read.data.as_str()), ("Meeting notes.md", "", "IyBOb3Rlcw=="));
+        let shot = h.dir.join("Shot.PNG");
+        std::fs::write(&shot, PNG).unwrap();
+        assert_eq!(dropped(&shot).unwrap().media_type, "image/png");
+        assert!(dropped(&h.dir).unwrap_err().to_string().contains("folder"));
+        assert!(dropped(&h.dir.join("gone.txt")).is_err());
         let _ = std::fs::remove_dir_all(h.dir.parent().unwrap());
     }
 

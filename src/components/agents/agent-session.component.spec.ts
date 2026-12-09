@@ -852,6 +852,13 @@ describe('the box that writes to it', () => {
 		expect(find<HTMLImageElement>(transcript(el), 'img')!.getAttribute('src')).toBe('data:image/png;base64,AAAA');
 	});
 
+	test('a file that went with a message is shown by its own name and size', async () => {
+		const el = await pane(session({ items: [{ kind: 'user', text: 'Build what this says', files: [{ name: '1f.pdf', label: 'Spec v2.pdf', size: 48_200 }] }] }));
+		await settle();
+		expect(read(transcript(el))).toContain('Build what this says Spec v2.pdf 48 KB');
+		expect(w.sent('agent_image_read')).toEqual([]);
+	});
+
 	test('nothing can be sent while an image is still being made ready', async () => {
 		const el = await pane(session());
 		await type(composer(el), 'Look at this');

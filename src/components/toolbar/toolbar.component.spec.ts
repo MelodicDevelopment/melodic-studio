@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { appError, settle, world, type World } from '../../test/world';
 import { all, click, find, mount, text } from '../../test/dom';
 import type { RepoStore } from '../../services/repo.store';
-import type { AgentsStore } from '../../services/agents.store';
+import type { AgentSession, AgentsStore } from '../../services/agents.store';
+import { newPipeline, withStep } from '../../shared/pipeline';
 import type { CiRun, RepoStatus } from '../../services/backend.service';
 
 // Monaco and xterm cannot run in happy-dom; nothing here needs either to arrive.
@@ -411,6 +412,54 @@ describe('a worktree on screen', () => {
 		expect(repos.repo()!.worktree ?? null).toBeNull();
 		expect(find(el, '.back')).toBeNull();
 		expect(words(find(el, '#branch-pop button.seg')!)).toContain('Current branch');
+	});
+
+	/** An agent working in the worktree at `path`. */
+	async function agentIn(path: string, over: Partial<AgentSession> = {}): Promise<AgentSession> {
+		const s = { id: 's1', repoId: repos.repo()!.id, title: 'Fix the queue', cwd: path, branch: 'agent/fix-queue', isolated: true, mode: 'acceptEdits', sessionId: 'claude-s1', status: 'idle', items: [], cost: 0, updated: Date.now(), kind: 'task', group: null, attempt: 1, base: 'b'.repeat(40), tools: null, unread: false, review: false, stopped: false, investigation: null, check: null, brief: null, name: null, ...over } as AgentSession;
+		await agents.restored;
+		agents.sessions.set([s]);
+		return s;
+	}
+
+	test('a task’s worktree has its pipeline beside "Back to main", and that goes to the task', async () => {
+		const path = await worktree('agent/fix-queue');
+		await agentIn(path, { pipeline: withStep({ ...newPipeline('bug'), step: 'test' }, 'test', { state: 'run' }) });
+		await agents.view(path);
+		const el = await mount('ms-toolbar');
+		const task = find<HTMLButtonElement>(el, '.back.task')!;
+		expect(words(task)).toBe('Test');
+		expect(all(task, '.track .st').length).toBe(6);
+		expect(task.title).toContain('Fix the queue');
+		expect(task.title).toContain('Test: Running the tests · free');
+		expect(repos.tab()).toBe('changes');
+		await click(task);
+		expect(repos.tab()).toBe('agents');
+		expect(agents.selectedId()).toBe('s1');
+	});
+
+	test('an open-ended agent’s worktree has the way back to the agent, with no steps', async () => {
+		const path = await worktree('agent/fix-queue');
+		await agentIn(path);
+		await agents.view(path);
+		const el = await mount('ms-toolbar');
+		const task = find<HTMLButtonElement>(el, '.back.task')!;
+		expect(words(task)).toBe('Agent');
+		expect(find(task, '.track')).toBeNull();
+		await click(task);
+		expect(agents.selectedId()).toBe('s1');
+	});
+
+	test('a worktree no agent works in, and the main checkout, have none', async () => {
+		const path = await worktree('agent/fix-queue');
+		await agentIn(path);
+		const el = await mount('ms-toolbar');
+		expect(find(el, '.back.task')).toBeNull();
+		const other = await worktree('feature/by-hand');
+		await agents.view(other);
+		await settle();
+		expect(find(el, '.back')).not.toBeNull();
+		expect(find(el, '.back.task')).toBeNull();
 	});
 
 	test('the main checkout holding a branch is said on that branch\'s row, and picking it goes back', async () => {

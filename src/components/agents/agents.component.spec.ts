@@ -232,6 +232,22 @@ const item = (el: HTMLElement, words: RegExp): HTMLButtonElement => all<HTMLButt
 const worktreesFold = (el: HTMLElement): HTMLElement | null => button(el, /^Worktrees · \d+$/);
 
 describe('the list', () => {
+	test('a task shows where its pipeline is under its name, until it has shipped', async () => {
+		const el = await tab([
+			session({ id: 'tests', title: 'Runs its tests', pipeline: withStep({ ...newPipeline('bug'), step: 'test' }, 'test', { state: 'run' }) }),
+			session({ id: 'shipped', title: 'Shipped already', pipeline: { ...newPipeline('bug'), step: 'done' } }),
+			session({ id: 'open', title: 'Open-ended' }),
+		]);
+		const tracks = all(el, '.session .track');
+		expect(tracks.length).toBe(1);
+		const row = tracks[0].closest('.session')!;
+		expect(read(row)).toContain('Runs its tests');
+		// What it is doing there is the row's own line under it: said once.
+		expect(read(tracks[0])).toBe('Test');
+		expect(read(row).split('Running the tests').length).toBe(2);
+		expect(tracks[0].getAttribute('aria-label')).toBe('Pipeline at Test: Running the tests · free');
+	});
+
 	test('groups by how things stand: needs you, working, done', async () => {
 		const el = await tab(
 			[

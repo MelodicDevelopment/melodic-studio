@@ -9,7 +9,7 @@ import { isMac } from '../../services/backend.service';
 import { baseName } from '../../services/agent-paths';
 import { bucketOf, type Bucket } from '../../shared/attention';
 import { plural, relativeTime } from '../../shared/format';
-import { convAgentState, convChip, stateChip, stateStyles, timesLine } from './agent-state';
+import { convAgentState, convChip, stateChip, stateStyles, stepTrack, timesLine } from './agent-state';
 
 /** One thing the list shows: an agent session or a Claude conversation, with where it stands. */
 type Entry = { bucket: Bucket; at: number; key: string } & ({ session: AgentSession; conv?: undefined } | { conv: Conversation; session?: undefined });
@@ -53,6 +53,7 @@ function sessionCard(self: ClaudeControlComponent, s: AgentSession) {
 				<span class="where"><ml-icon icon=${ask ? 'chat-circle-dots' : investigation ? 'sparkle' : 'git-branch'} size="xs"></ml-icon><span>${ask ? (scopeOf(s) === 'history' ? 'Question about history' : 'Question about the code') : (s.branch ?? 'detached')}</span></span>
 				${s.cost ? html`<span>$${s.cost.toFixed(2)}</span>` : ''}
 			</div>
+			${s.pipeline && s.pipeline.step !== 'done' ? html`<div class="line steps">${stepTrack(s, said)}</div>` : ''}
 			${said ? html`<div class="said ${sum?.needs ? 'ask' : ''}">${said}</div>` : ''}
 		</div>
 	`;
@@ -258,6 +259,9 @@ function group(self: ClaudeControlComponent, label: string, key: Bucket, list: E
 			display: flex;
 			align-items: center;
 			gap: 9px;
+		}
+		.line.steps {
+			color: var(--ml-color-text-muted);
 		}
 		.title {
 			flex: 1;

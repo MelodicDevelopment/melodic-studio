@@ -4,6 +4,8 @@ import { relativeTime } from '../../shared/format';
 import type { Branch, RepoSummary } from '../../services/backend.service';
 import { hostIcon } from '../../shared/repo-groups';
 import { terminals } from '../../services/terminal.store';
+import { nameOf, stateLabel } from '../../services/agents.store';
+import { stepTrack, trackWords } from '../agents/agent-state';
 
 /** A check run's state, in words and as an icon. */
 const CI_LABEL: Record<string, string> = { pass: 'passed', fail: 'failed', pending: 'running', skipped: 'skipped' };
@@ -148,6 +150,7 @@ export function toolbarTemplate(self: ToolbarComponent) {
 	const remote = self.remoteBranches;
 	/** The worktree on screen instead of the main checkout, if one is. */
 	const worktree = repo?.worktree ?? null;
+	const task = worktree ? self.task : null;
 	const work = self.work;
 	const ci = st?.host ? work.ciState() : '';
 
@@ -203,6 +206,11 @@ export function toolbarTemplate(self: ToolbarComponent) {
 					</ml-popover>
 					${worktree
 						? html`<button class="back" title="Back to the main checkout" @click=${() => self.agents.view(null)}><ml-icon icon="arrow-left" size="sm"></ml-icon><span>Back to main</span></button>`
+						: ''}
+					${task
+						? html`<button class="back task" title=${`${nameOf(task)}\n${trackWords(task) || stateLabel(task)}\n\nGo to ${task.pipeline ? "this task's pipeline" : 'this agent'}`} @click=${() => void self.agents.open(task.id)}>
+							${stepTrack(task, true) || html`<ml-icon icon=${task.pipeline ? 'list-checks' : 'sparkle'} size="sm"></ml-icon><span>${task.pipeline ? 'Task' : 'Agent'}</span>`}
+						</button>`
 						: ''}
 
 					${sync

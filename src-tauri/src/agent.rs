@@ -55,6 +55,8 @@ pub struct RunOptions {
     pub investigate: Option<Investigate>,
     /// Images the user attached to this message, by their names in the session's folder (`history.rs`).
     pub images: Vec<String>,
+    /// Any other files the user attached to this message. Claude is told where each is and reads it itself.
+    pub files: Vec<Attached>,
     /// A task's turn: Claude ends it with a brief (`BRIEF_RULES`), which the window takes out of the reply.
     pub brief: bool,
 }
@@ -71,8 +73,18 @@ End the last message of every turn with a fenced code block that opens with exac
 `needs:` what the person must do or decide next, one sentence, or the single word nothing; \
 and only when needs is a question with two or three obvious short answers, one `choice:` line per answer, each at most five words, worded so it can be sent back to you as the reply.";
 
-/// More than this in one message is refused.
+/// More than this in one message is refused: so many images, and so many attachments in all.
 const MAX_IMAGES: usize = 10;
+
+/// A file attached to a message that is not an image.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Attached {
+    /// Its name in the session's folder (`history.rs`), which is ours.
+    pub name: String,
+    /// What the user's file is called. Only ever said to Claude and shown as text.
+    pub label: String,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -86,14 +98,21 @@ fn plain(s: &str, extra: &str) -> bool {
 }
 
 /// The command line for one turn (everything after `claude`). The prompt is not on it.
-/// `mcp` is the `--mcp-config` file of an investigation's turn.
-fn turn_args(mode: &str, resume: Option<&str>, options: &RunOptions, mcp: Option<&str>) -> Result<Vec<String>> {
+/// `mcp` is the `--mcp-config` file of an investigation's turn;
+/// `attached` is the folder of the files attached to the session's messages, which Claude may then read.
+fn turn_args(mode: &str, resume: Option<&str>, options: &RunOptions, mcp: Option<&str>, attached: Option<&str>) -> Result<Vec<String>> {
     if !matches!(mode, "default" | "plan" | "acceptEdits" | "bypassPermissions") {
         return Err(AppError::msg("Unknown permission mode"));
     }
     let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", mode].map(String::from).to_vec();
     if let Some(session) = resume.filter(|s| plain(s, "-") && !s.starts_with('-')) {
         args.extend(["--resume".to_string(), session.to_string()]);
+    }
+    if let Some(folder) = attached {
+        // Outside the checkout nothing is read without this (checked with 2.1.340, also with `--restricted`
+        // and with `--tools`). The option takes every argument up to the next option, and one always follows
+        // or none does: the prompt is on stdin.
+        args.extend(["--add-dir".to_string(), folder.to_string()]);
     }
     if !options.images.is_empty() {
         // The message is then one line of JSON on stdin, which is the only way an image gets in (checked with 2.1.329).
@@ -153,6 +172,29 @@ fn turn_input(prompt: &str, images: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut line = serde_json::json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string().into_bytes();
     line.push(b'\n');
     line
+}
+
+/// What a message says of the files attached to it, after the user's own words: what each is
+/// called and where it is. The names are the user's, so they are cut to one plain line each.
+fn files_note(files: &[(String, std::path::PathBuf)]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let one = files.len() == 1;
+    let it = if one { "it" } else { "them" };
+    let mut note = format!(
+        "\n\n[The user attached {} to this message. {} outside the repository, to read only: read {} with the Read tool before you answer, never change {}, and do not copy {} into the repository unless asked to.]",
+        if one { "a file".to_string() } else { format!("{} files", files.len()) },
+        if one { "It is a copy kept" } else { "They are copies kept" },
+        it,
+        it,
+        it,
+    );
+    for (label, path) in files {
+        let label: String = label.chars().filter(|c| !c.is_control()).take(120).collect();
+        note.push_str(&format!("\n- {}: {}", if label.trim().is_empty() { "file" } else { label.trim() }, path.display()));
+    }
+    note
 }
 
 fn claude() -> Command {
@@ -218,13 +260,21 @@ pub async fn agent_start(
         Some(investigation) => Some(crate::investigate::prepare(&app, &key, Path::new(&cwd), investigation.target.clone())?),
         None => None,
     };
-    let args = turn_args(&mode, resume.as_deref(), &options, mcp.as_ref().map(|file| file.to_string_lossy()).as_deref())?;
-    if prompt.trim().is_empty() && options.images.is_empty() {
+    if prompt.trim().is_empty() && options.images.is_empty() && options.files.is_empty() {
         return Err(AppError::msg("Give the agent something to do"));
     }
-    if options.images.len() > MAX_IMAGES {
-        return Err(AppError::msg(format!("A message takes {MAX_IMAGES} images at most")));
+    if options.images.len() + options.files.len() > MAX_IMAGES {
+        return Err(AppError::msg(format!("A message takes {MAX_IMAGES} attachments at most")));
     }
+    // The other files it attached, saved by the window like the images: Claude gets their places, not their bytes.
+    let mut files = Vec::new();
+    for file in &options.files {
+        files.push((file.label.clone(), crate::history::file_path(&history.dir, &key, &file.name)?));
+    }
+    let prompt = if files.is_empty() { prompt } else { format!("{}{}", prompt.trim_end(), files_note(&files)) };
+    // Every turn of a session that was ever sent a file may read its folder: a later message can be about the same file.
+    let attached = crate::history::files_dir(&history.dir, &key);
+    let args = turn_args(&mode, resume.as_deref(), &options, mcp.as_ref().map(|file| file.to_string_lossy()).as_deref(), attached.as_ref().map(|folder| folder.to_string_lossy()).as_deref())?;
     // The session's own images, which the window saved before it asked for the turn.
     let mut images = Vec::new();
     for name in &options.images {
@@ -303,7 +353,7 @@ mod tests {
     use super::*;
 
     fn args(mode: &str, resume: Option<&str>, options: RunOptions) -> Vec<String> {
-        turn_args(mode, resume, &options, None).unwrap()
+        turn_args(mode, resume, &options, None, None).unwrap()
     }
 
     #[test]
@@ -312,7 +362,7 @@ mod tests {
         assert_eq!(args("acceptEdits", None, RunOptions::default()), [&base[..], &["acceptEdits"]].concat());
         assert_eq!(args("plan", Some("abc-123"), RunOptions::default())[6..], ["--resume", "abc-123"]);
         assert_eq!(args("plan", Some("--evil"), RunOptions::default()).len(), 6, "a session id that could be read as an option is dropped");
-        assert!(turn_args("yolo", None, &RunOptions::default(), None).is_err());
+        assert!(turn_args("yolo", None, &RunOptions::default(), None, None).is_err());
 
         // A one-shot question: no MCP, no skills, no session, no tools.
         let quick = args("default", None, RunOptions { quick: true, tools: Some(vec![]), model: Some("haiku".into()), ..Default::default() });
@@ -326,21 +376,39 @@ mod tests {
 
         // An investigation: none of the user's settings, only our MCP server, then its own tools and rules.
         let rules = vec!["Edit".to_string(), "Bash(dotnet build:*)".to_string(), "mcp__studio__run_target".to_string()];
-        let investigate = turn_args("acceptEdits", Some("s2"), &RunOptions { tools: Some(rules), builtin: Some(vec!["Edit".into(), "Bash".into()]), investigate: Some(Investigate::default()), ..Default::default() }, Some("/cache/x.json")).unwrap();
+        let investigate = turn_args("acceptEdits", Some("s2"), &RunOptions { tools: Some(rules), builtin: Some(vec!["Edit".into(), "Bash".into()]), investigate: Some(Investigate::default()), ..Default::default() }, Some("/cache/x.json"), None).unwrap();
         assert_eq!(investigate[6..], ["--resume", "s2", "--restricted", "--strict-mcp-config", "--mcp-config", "/cache/x.json", "--disable-slash-commands", "--tools", "Edit,Bash", "--allowedTools", "Edit", "Bash(dotnet build:*)", "mcp__studio__run_target"]);
 
         // Images: the message goes in as JSON, and the rules still come last.
         let seen = args("acceptEdits", Some("s3"), RunOptions { images: vec!["a.png".into()], tools: Some(vec!["Read".into()]), ..Default::default() });
         assert_eq!(seen[6..], ["--resume", "s3", "--input-format", "stream-json", "--allowedTools", "Read"]);
 
-        assert!(turn_args("default", None, &RunOptions { tools: Some(vec!["--dangerously-skip-permissions".into()]), ..Default::default() }, None).is_err());
+        // A session with attached files may read their folder, and the next argument is always an option.
+        let reads = turn_args("default", Some("s5"), &RunOptions { lean: true, tools: Some(vec!["Read".into()]), builtin: Some(vec!["Read".into()]), ..Default::default() }, None, Some("/data/agent sessions/s5.files")).unwrap();
+        assert_eq!(reads[6..], ["--resume", "s5", "--add-dir", "/data/agent sessions/s5.files", "--strict-mcp-config", "--disable-slash-commands", "--tools", "Read", "--allowedTools", "Read"]);
+        let alone = turn_args("acceptEdits", None, &RunOptions::default(), None, Some("/data/s6.files")).unwrap();
+        assert_eq!(alone[6..], ["--add-dir", "/data/s6.files"]);
+
+        assert!(turn_args("default", None, &RunOptions { tools: Some(vec!["--dangerously-skip-permissions".into()]), ..Default::default() }, None, None).is_err());
         let briefed = args("acceptEdits", Some("s4"), RunOptions { brief: true, tools: Some(vec!["Read".into()]), ..Default::default() });
         let at = briefed.iter().position(|a| a == "--append-system-prompt").expect("a task turn asks for a brief");
         assert_eq!(briefed[at + 1], BRIEF_RULES);
         assert_eq!(briefed[briefed.len() - 2..], ["--allowedTools", "Read"], "the allow-list stays last");
         assert!(!args("acceptEdits", None, RunOptions::default()).contains(&"--append-system-prompt".to_string()));
         assert!(!BRIEF_RULES.contains(['\n', '"', '%', '|']), "the rules must pass through a .cmd shim");
-        assert!(turn_args("default", None, &RunOptions { builtin: Some(vec!["Read,Edit".into()]), ..Default::default() }, None).is_err());
+        assert!(turn_args("default", None, &RunOptions { builtin: Some(vec!["Read,Edit".into()]), ..Default::default() }, None, None).is_err());
+    }
+
+    #[test]
+    fn attached_files_are_named_with_their_places() {
+        assert_eq!(files_note(&[]), "");
+        let one = files_note(&[("spec.pdf".into(), "/data/s1.files/ab12.pdf".into())]);
+        assert!(one.starts_with("\n\n[The user attached a file to this message. It is a copy kept outside the repository, to read only: read it with"), "{one}");
+        assert!(one.ends_with("]\n- spec.pdf: /data/s1.files/ab12.pdf"), "{one}");
+        // A name is the user's: one line of it, and never an empty one.
+        let two = files_note(&[("a\nb\u{7}.log".into(), "/data/x.log".into()), ("  ".into(), "/data/y".into())]);
+        assert!(two.contains("attached 2 files") && two.contains("read them"), "{two}");
+        assert!(two.ends_with("\n- ab.log: /data/x.log\n- file: /data/y"), "{two}");
     }
 
     #[test]

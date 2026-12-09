@@ -1,5 +1,6 @@
 import { css } from '@melodicdev/core/template';
 import { ctxStyles } from '../changes/changes.styles';
+import { trackStyles } from '../agents/agent-state';
 
 export const toolbarStyles = () => css`
 	:host {
@@ -135,6 +136,19 @@ export const toolbarStyles = () => css`
 	}
 	.back:hover {
 		background: var(--ms-toolbar-hover);
+	}
+	/* The agent whose worktree this is, with its pipeline's steps: the toolbar is dark in both themes, so the step's word keeps the toolbar's colour. */
+	${trackStyles}
+	.back.task {
+		padding: 0 10px;
+	}
+	.back.task > ml-icon {
+		color: var(--ms-toolbar-muted);
+	}
+	.back .track .at {
+		color: inherit;
+		font-size: 12px;
+		font-weight: 500;
 	}
 	.back:focus-visible {
 		outline: 2px solid var(--ml-color-primary);

@@ -27,8 +27,8 @@ import { SetupStore } from './setup.store';
 import { ExplorerStore } from './explorer.store';
 import { WorkspaceStore } from './workspace.store';
 import { samePath } from './agent-paths';
-import { prepareImage, type Attachment } from './agent-images';
-import { IMAGE_TYPES, MAX_IMAGES } from '../shared/images';
+import { prepare, type Attachment } from './agent-images';
+import { IMAGE_TYPES, MAX_ATTACHED } from '../shared/images';
 import { TerminalStore } from './terminal.store';
 import { INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixFindingsPrompt, fixProblemsPrompt, pipelineReviewNote, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, type Finding, type InvestigationReport } from './ai-prompts';
 import { ReviewService, silentPasses, type ReviewRun } from './review.service';
@@ -48,6 +48,8 @@ export interface AgentItem {
 	detail?: string;
 	/** For a message of the user's: the images sent with it, by their names in the session's folder. */
 	images?: string[];
+	/** For a message of the user's: the other files sent with it. `label` is what the user's file is called, `name` its name in the session's folder. */
+	files?: { name: string; label: string; size: number }[];
 	/** For a Bash call: Claude's own words for what the command does. */
 	about?: string;
 	/** For a reply that ended a task's turn: the brief taken out of it (`shared/brief.ts`). */
@@ -209,12 +211,12 @@ export interface InvestigateRequest {
 	/** The command Studio ran and how it ended, when the failure came from a run. */
 	command: string | null;
 	exitCode: number | null;
-	/** Images that show it (a screenshot of the wrong screen), sent with the first message. */
+	/** Images that show it (a screenshot of the wrong screen) and any other files (a log, a dump), sent with the first message. */
 	images?: Attachment[];
 }
 
 /**
- * Where images wait while a first message is being written and there is no session yet: keys of
+ * Where images and files wait while a first message is being written and there is no session yet: keys of
  * `AgentsStore.attached`, beside the session ids. Each box hands them over when it starts its session.
  */
 export const DRAFT_IMAGES = { task: 'draft:task', ask: 'draft:ask', investigate: 'draft:investigate', issue: 'draft:issue' } as const;
@@ -226,7 +228,7 @@ export interface NewTask {
 	mode: AgentMode;
 	/** Run the task this many times in parallel (1 to 3), each in its own worktree: `branch`, `branch-2`, `branch-3`. */
 	attempts?: number;
-	/** Images that go with the task (every attempt gets them). */
+	/** Images and files that go with the task (every attempt gets them). */
 	images?: Attachment[];
 	/** Run it as a pipeline (one attempt, in its own worktree). The first turn is then the pipeline's, not the task as written. */
 	pipeline?: Pipeline;
@@ -614,11 +616,11 @@ export class AgentsStore {
 	/** When each session's pull request was last asked about on the host (`askPr`). */
 	private readonly _prAsked = new Map<string, number>();
 	/**
-	 * Images waiting in a composer: by session, and by `DRAFT_IMAGES` for the boxes that start one.
+	 * Images and files waiting in a composer: by session, and by `DRAFT_IMAGES` for the boxes that start one.
 	 * In memory only, like the text beside them, but they outlive the pane (rebuilt on a tab switch).
 	 */
 	readonly attached = signal<Record<string, Attachment[]>>({});
-	/** Images being made ready, by the same keys. */
+	/** Ones being made ready, by the same keys. */
 	readonly attaching = signal<Record<string, number>>({});
 	/** The images of the transcript on screen as `data:` addresses ('' for one whose file is gone). One session's at a time. */
 	private readonly _shots = new Map<string, string>();
@@ -1325,13 +1327,16 @@ export class AgentsStore {
 		return this.find(session.id)?.status !== 'failed';
 	}
 
-	// ---- images with a message ---------------------------------------------
+	// ---- images and files with a message -----------------------------------
 
-	/** Put images in a composer (a session's, or a `DRAFT_IMAGES` box): pasted, dropped or picked. Each is made ready (smaller, if it must be) first. */
+	/**
+	 * Put images and files in a composer (a session's, or a `DRAFT_IMAGES` box): pasted, dropped or picked.
+	 * Each is made ready first: an image smaller, if it must be; any other file as it is.
+	 */
 	async attach(id: string, files: Blob[]): Promise<void> {
-		const room = MAX_IMAGES - (this.attached()[id]?.length ?? 0) - (this.attaching()[id] ?? 0);
+		const room = MAX_ATTACHED - (this.attached()[id]?.length ?? 0) - (this.attaching()[id] ?? 0);
 		if (files.length > room) {
-			this.toast.info(`A message takes ${MAX_IMAGES} images at most`, room > 0 ? `Only the first ${room === 1 ? 'one was' : `${room} were`} added.` : 'Send these first.');
+			this.toast.info(`A message takes ${MAX_ATTACHED} attachments at most`, room > 0 ? `Only the first ${room === 1 ? 'one was' : `${room} were`} added.` : 'Send these first.');
 		}
 		const taken = files.slice(0, Math.max(0, room));
 		if (!taken.length) {
@@ -1341,22 +1346,24 @@ export class AgentsStore {
 		count(taken.length);
 		for (const file of taken) {
 			try {
-				const image = await prepareImage(file);
-				this.attached.set({ ...this.attached(), [id]: [...(this.attached()[id] ?? []), image] });
+				const ready = await prepare(file);
+				this.attached.set({ ...this.attached(), [id]: [...(this.attached()[id] ?? []), ready] });
 			} catch (e) {
-				this.toast.error('That image was not added', e instanceof Error ? e.message : asAppError(e).message);
+				const named = 'name' in file && typeof file.name === 'string' && !file.type.startsWith('image/') ? file.name : '';
+				this.toast.error(named ? `${named} was not added` : 'That image was not added', e instanceof Error ? e.message : asAppError(e).message);
 			}
 			count(-1);
 		}
 	}
 
-	/** Image files dropped on the window from outside, by path: the native side reads them. */
+	/** Files dropped on the window from outside, by path: the native side reads them. */
 	async attachFiles(id: string, paths: string[]): Promise<void> {
 		const files: Blob[] = [];
 		for (const path of paths) {
 			try {
-				const { mediaType, data } = await this.backend.agentImageFile(path);
-				files.push(await (await fetch(`data:${mediaType};base64,${data}`)).blob());
+				const { name, mediaType, data } = await this.backend.agentFileDropped(path);
+				const type = mediaType || 'application/octet-stream';
+				files.push(new File([await (await fetch(`data:${type};base64,${data}`)).blob()], name, { type }));
 			} catch (e) {
 				this.toast.error('That file was not added', asAppError(e).message);
 			}
@@ -1415,19 +1422,24 @@ export class AgentsStore {
 	/**
 	 * Run another turn in an existing session. `shown` is what the transcript says was sent, when that is not
 	 * the prompt itself; `raw` sends the prompt as it is (an investigation otherwise wraps a follow-up in its rules).
-	 * `images` go with the message: they are saved in the session's folder first, and the native side reads them there.
+	 * `images` (and any other files among them) go with the message: they are saved in the session's folder first,
+	 * and the native side reads the images there and tells Claude where the files are.
 	 */
 	async send(id: string, prompt: string, options: { shown?: string; raw?: boolean; images?: Attachment[]; turn?: { mode?: AgentMode; tools?: string[]; builtin?: string[]; model?: string } } = {}): Promise<void> {
 		const session = this.find(id);
 		const text = prompt.trim();
-		const images = options.images ?? [];
-		if (!session || (!text && !images.length) || session.status === 'running') {
+		const attached = options.images ?? [];
+		if (!session || (!text && !attached.length) || session.status === 'running') {
 			return;
 		}
 		await this.listen();
+		const images = attached.filter((a) => !a.file);
+		const files = attached.flatMap((a) => (a.file ? [{ name: a.name, data: a.data, ...a.file }] : []));
 		const names = images.map((a) => a.name);
+		// What the native side is told of this message's attachments (`RunOptions` in agent.rs).
+		const carried = { images: names, ...(files.length ? { files: files.map(({ name, label }) => ({ name, label })) } : {}) };
 		const model = options.turn?.model ? { model: options.turn.model } : session.model ? { model: session.model } : {};
-		const sent: AgentItem = { kind: 'user', text: options.shown ?? text, ...(names.length ? { images: names } : {}) };
+		const sent: AgentItem = { kind: 'user', text: options.shown ?? text, ...(names.length ? { images: names } : {}), ...(files.length ? { files: files.map(({ name, label, size }) => ({ name, label, size })) } : {}) };
 		// What the language servers said is about the files as they were; the turn changes them. A review still reading them stops.
 		this._reviews.get(id)?.run?.cancel();
 		this.update(id, (s) => ({ ...s, status: 'running', stopped: false, unread: false, check: null, workReview: s.workReview?.state === 'done' ? s.workReview : null, brief: null, items: [...s.items, sent] }));
@@ -1439,22 +1451,25 @@ export class AgentsStore {
 					this._shots.set(image.name, image.url); // on screen already: no need to read it back
 				}
 			}
+			for (const file of files) {
+				await this.backend.agentFileSave(id, file.name, file.data);
+			}
 			if (session.kind === 'investigate') {
 				const i = session.investigation;
 				// Claude may run and record again, so the report it gave before does not stand until it answers.
 				this.patch(id, { ended: null, approval: null });
 				const wire = options.raw || !session.sessionId ? text : investigateFollowUp(text);
-				await this.backend.agentStart(session.repoId, session.cwd, id, wire, 'acceptEdits', session.sessionId, { tools: INVESTIGATE_RULES, builtin: INVESTIGATE_BUILTIN, investigate: { target: i?.targetId ?? null }, images: names, ...model });
+				await this.backend.agentStart(session.repoId, session.cwd, id, wire, 'acceptEdits', session.sessionId, { tools: INVESTIGATE_RULES, builtin: INVESTIGATE_BUILTIN, investigate: { target: i?.targetId ?? null }, ...carried, ...model });
 			} else if (session.kind === 'ask') {
 				const rules = session.tools ?? ASK_TOOLS.code;
 				// The rules of the session go in once; after that Claude Code's own session remembers them.
 				const wire = session.sessionId ? text : askPrompt(scopeOf(session), text);
-				await this.backend.agentStart(session.repoId, session.cwd, id, wire, 'default', session.sessionId, { tools: rules, builtin: toolNames(rules), lean: true, images: names, ...model });
+				await this.backend.agentStart(session.repoId, session.cwd, id, wire, 'default', session.sessionId, { tools: rules, builtin: toolNames(rules), lean: true, ...carried, ...model });
 			} else {
 				// A task ends each turn with a brief (BRIEF_RULES in agent.rs), which lists show instead of the reply.
 				const turn = options.turn ?? {};
 				const limits = { ...(turn.tools ? { tools: turn.tools } : {}), ...(turn.builtin ? { builtin: turn.builtin } : {}) };
-				await this.backend.agentStart(session.repoId, session.cwd, id, text, turn.mode ?? session.mode, session.sessionId, { brief: true, images: names, ...limits, ...model });
+				await this.backend.agentStart(session.repoId, session.cwd, id, text, turn.mode ?? session.mode, session.sessionId, { brief: true, ...carried, ...limits, ...model });
 			}
 		} catch (e) {
 			this.update(id, (s) => ({ ...s, status: 'failed', items: [...s.items, { kind: 'error', text: asAppError(e).message }] }));
@@ -1748,7 +1763,7 @@ export class AgentsStore {
 				targets: targets.map((t) => ({ id: t.id, kind: t.kind, command: t.argv.join(' '), cwd: t.cwd })),
 				runtime: recordingRuntime(target?.runtime, error?.runtime),
 				branch,
-				images: request.images?.length ?? 0,
+				images: request.images?.filter((a) => !a.file).length ?? 0,
 			});
 			await this.send(session.id, prompt, { shown: `Investigate: ${request.description.trim() || summary}`, raw: true, images: request.images });
 			await this.loadWorktrees();

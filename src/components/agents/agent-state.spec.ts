@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 // No store is read here: the pills are templates over a session or a conversation handed to them.
 import { render } from '@melodicdev/core/template';
-import { convAgentState, convChip, stateChip, timesLine } from './agent-state';
+import { convAgentState, convChip, stateChip, stepTrack, timesLine, trackWords } from './agent-state';
+import { newPipeline, withStep, type Pipeline } from '../../shared/pipeline';
 import type { AgentSession } from '../../services/agents.store';
 import type { Conversation, ConvState } from '../../services/workspace.store';
 
@@ -106,5 +107,68 @@ describe('a conversation’s pill', () => {
 			['ended', 'stopped', { says: 'Ended', moving: false }],
 			['saved', 'stopped', { says: 'Saved', moving: false }],
 		]);
+	});
+});
+
+/** The track on the page: each mark's state in step order, the step it names, what it says it is doing, and what a screen reader is told. */
+function track(template: ReturnType<typeof stepTrack>): { marks: string[]; at: string; doing: string | null; label: string; tip: string } | null {
+	// Nothing to draw is the empty string, which a template takes as it is and `render` does not.
+	if (typeof template === 'string') {
+		return null;
+	}
+	const box = document.createElement('div');
+	document.body.append(box);
+	render(template, box);
+	const el = box.querySelector('.track');
+	return el
+		? {
+				marks: [...el.querySelectorAll('.st')].map((m) => m.className.replace('st st-', '')),
+				at: el.querySelector('.at')!.textContent!.trim(),
+				doing: el.querySelector('.doing')?.textContent?.trim() ?? null,
+				label: el.getAttribute('aria-label') ?? '',
+				tip: el.getAttribute('title') ?? '',
+			}
+		: null;
+}
+
+/** A bug's pipeline in its review: planned and coded, the rest to come. */
+function reviewing(): Pipeline {
+	let p: Pipeline = { ...newPipeline('bug'), step: 'review' };
+	p = withStep(p, 'plan', { state: 'done' });
+	p = withStep(p, 'code', { state: 'done' });
+	return withStep(p, 'review', { state: 'run' });
+}
+
+describe('a task’s step track', () => {
+	test('has a mark per step in its state, the step it is at and what it is doing there', () => {
+		const t = track(stepTrack(session({ pipeline: reviewing() })))!;
+		expect(t.marks).toEqual(['done', 'done', 'run', 'next', 'next', 'next']);
+		expect(t.at).toBe('Review');
+		expect(t.doing).toBe('Reviewing the change');
+		expect(t.label).toBe('Pipeline at Review: Reviewing the change');
+		expect(t.tip.split('\n')).toEqual(['Plan: done', 'Code: done', 'Review: going', 'Test: to come', 'Fix: to come', 'Ship: to come']);
+	});
+
+	test('says what it waits on you for, and marks the step yours', () => {
+		const p = withStep({ ...newPipeline('bug'), waiting: true, note: 'Approve the plan to start coding.', reason: 'approve' }, 'plan', { state: 'you' });
+		const s = session({ pipeline: p });
+		expect(track(stepTrack(s))).toMatchObject({ marks: ['you', 'next', 'next', 'next', 'next', 'next'], at: 'Plan', doing: 'Approve the plan to start coding.' });
+		expect(trackWords(s)).toBe('Plan: Approve the plan to start coding.');
+	});
+
+	test('a quick fix shows the steps it skips', () => {
+		const t = track(stepTrack(session({ status: 'running', pipeline: withStep(newPipeline('quick'), 'code', { state: 'run' }) })))!;
+		expect(t.marks).toEqual(['skip', 'run', 'skip', 'next', 'next', 'next']);
+		expect(t.doing).toBe('Writing the code');
+	});
+
+	test('short is the marks and the step alone', () => {
+		expect(track(stepTrack(session({ pipeline: reviewing() }), true))).toMatchObject({ at: 'Review', doing: null });
+	});
+
+	test('is nothing for a session with no pipeline, and once the task has shipped', () => {
+		expect(track(stepTrack(session()))).toBeNull();
+		expect(track(stepTrack(session({ pipeline: { ...reviewing(), step: 'done' } })))).toBeNull();
+		expect(trackWords(session())).toBe('');
 	});
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_EDGE, MAX_IMAGE_BYTES, fitWithin, sendsAsIs, sniffImage } from './images.ts';
+import { MAX_EDGE, MAX_IMAGE_BYTES, fileExt, fitWithin, sendsAsIs, sizeText, sniffImage } from './images.ts';
 
 test('an image is known by its first bytes, not its name', () => {
 	assert.equal(sniffImage(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])), 'image/png');
@@ -26,4 +26,26 @@ test('what goes as it is', () => {
 	assert.equal(sendsAsIs('image/jpeg', MAX_IMAGE_BYTES + 1, 800, 600), false, 'too many bytes');
 	assert.equal(sendsAsIs('image/tiff', 1000, 10, 10), false, 'a kind Claude does not read');
 	assert.equal(sendsAsIs(null, 1000, 10, 10), false);
+});
+
+test('a file is kept under its own extension when that is a plain one', () => {
+	assert.equal(fileExt('Quarterly report.PDF'), 'pdf');
+	assert.equal(fileExt('archive.tar.gz'), 'gz');
+	assert.equal(fileExt('Makefile'), '');
+	assert.equal(fileExt('.env'), '', 'a dot file has a name, not an extension');
+	assert.equal(fileExt('notes.'), '');
+	assert.equal(fileExt('odd.na me'), '');
+	assert.equal(fileExt('x.../../etc'), '');
+	assert.equal(fileExt(`long.${'a'.repeat(17)}`), '');
+});
+
+test('a size is said in the unit a person would use', () => {
+	assert.equal(sizeText(0), '0 bytes');
+	assert.equal(sizeText(1), '1 byte');
+	assert.equal(sizeText(812), '812 bytes');
+	assert.equal(sizeText(1000), '1 KB');
+	assert.equal(sizeText(14_400), '14 KB');
+	assert.equal(sizeText(999_499), '999 KB');
+	assert.equal(sizeText(999_500), '1.0 MB');
+	assert.equal(sizeText(2_340_000), '2.3 MB');
 });

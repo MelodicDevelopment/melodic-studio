@@ -851,7 +851,7 @@ describe('images with a message', () => {
 	test('a message takes ten at most: the rest are left out and that is said', async () => {
 		await attach('box', Array.from({ length: 12 }, png));
 		expect(agents.attached().box.length).toBe(10);
-		expect(w.toasts.at(-1)).toMatchObject({ kind: 'info', title: 'A message takes 10 images at most', message: 'Only the first 10 were added.' });
+		expect(w.toasts.at(-1)).toMatchObject({ kind: 'info', title: 'A message takes 10 attachments at most', message: 'Only the first 10 were added.' });
 		await attach('box', [png()]);
 		expect(agents.attached().box.length).toBe(10);
 		expect(w.toasts.at(-1)).toMatchObject({ message: 'Send these first.' });
@@ -864,7 +864,7 @@ describe('images with a message', () => {
 		expect(agents.attached().box).toEqual([second]);
 	});
 
-	test('something that cannot be read as an image is refused in words, and the others still go in', async () => {
+	test('a pasted image that cannot be read is refused in words, and the others still go in', async () => {
 		let n = 0;
 		vi.stubGlobal('createImageBitmap', async () => {
 			if (++n === 1) {
@@ -872,25 +872,77 @@ describe('images with a message', () => {
 			}
 			return { width: 40, height: 30, close: () => undefined };
 		});
-		await attach('box', [new Blob(['plain text']), png()]);
+		// Off the clipboard it has no name, so there is no file to send in its place.
+		await attach('box', [png(), png()]);
 		expect(agents.attached().box.length).toBe(1);
 		expect(toasts('That image was not added').length).toBe(1);
 		expect(agents.attaching().box).toBe(0);
 	});
 
+	test('a file that is not an image waits as it is, under a name of ours that keeps its extension', async () => {
+		await attach('box', [new File(['{"a":1}'], 'Export (final).JSON', { type: 'application/json' }), new File(['x'], 'Makefile')]);
+		const [json, make] = agents.attached().box;
+		expect(json.name).toMatch(/^[0-9a-f-]{36}\.json$/);
+		expect(json).toMatchObject({ mediaType: 'application/json', url: '', data: btoa('{"a":1}'), file: { label: 'Export (final).JSON', size: 7 } });
+		expect(make.name).toMatch(/^[0-9a-f-]{36}$/);
+		expect(make.file).toEqual({ label: 'Makefile', size: 1 });
+		expect(w.toasts).toEqual([]);
+	});
+
+	test('an empty file and one over 20 MB are refused by name', async () => {
+		const huge = new File(['x'], 'dump.sql');
+		Object.defineProperty(huge, 'size', { value: 20_000_001 });
+		await attach('box', [new File([], 'empty.txt'), huge]);
+		expect(agents.attached().box ?? []).toEqual([]);
+		expect(w.toasts).toEqual([
+			{ kind: 'error', title: 'empty.txt was not added', message: 'That file is empty.' },
+			{ kind: 'error', title: 'dump.sql was not added', message: 'It is 20.0 MB; a file can be 20.0 MB at most.' },
+		]);
+	});
+
 	test('a file dropped from outside is read by the native side; one it refuses is said and the rest go in', async () => {
-		w.on('agent_image_file', (args) => {
-			if (String(args.path).endsWith('.txt')) {
-				throw appError('error', 'notes.txt is not an image');
+		w.on('agent_file_dropped', (args) => {
+			const path = String(args.path);
+			if (path.endsWith('Reports')) {
+				throw appError('error', 'A folder cannot be attached. Drop the files in it instead.');
 			}
-			return { mediaType: 'image/png', data: 'iVBORw0KGgoAAAAAAAAAAA==' };
+			return path.endsWith('.png') ? { name: 'shot.png', mediaType: 'image/png', data: 'iVBORw0KGgoAAAAAAAAAAA==' } : { name: 'notes.txt', mediaType: '', data: btoa('remember this') };
 		});
-		const adding = agents.attachFiles('box', ['/Users/me/Desktop/notes.txt', '/Users/me/Desktop/shot.png']);
+		const adding = agents.attachFiles('box', ['/Users/me/Desktop/Reports', '/Users/me/Desktop/notes.txt', '/Users/me/Desktop/shot.png']);
 		await tick(50);
 		await adding;
-		expect(w.sent('agent_image_file').map((c) => c.args.path)).toEqual(['/Users/me/Desktop/notes.txt', '/Users/me/Desktop/shot.png']);
-		expect(agents.attached().box.length).toBe(1);
-		expect(w.toasts).toContainEqual({ kind: 'error', title: 'That file was not added', message: 'notes.txt is not an image' });
+		expect(w.sent('agent_file_dropped').map((c) => c.args.path)).toEqual(['/Users/me/Desktop/Reports', '/Users/me/Desktop/notes.txt', '/Users/me/Desktop/shot.png']);
+		// The text file goes as a file under its own name, the picture as an image.
+		const [notes, shot] = agents.attached().box;
+		expect(notes).toMatchObject({ data: btoa('remember this'), file: { label: 'notes.txt', size: 13 } });
+		expect(notes.name).toMatch(/\.txt$/);
+		expect(shot).toMatchObject({ mediaType: 'image/png' });
+		expect(shot.file).toBeUndefined();
+		expect(w.toasts).toEqual([{ kind: 'error', title: 'That file was not added', message: 'A folder cannot be attached. Drop the files in it instead.' }]);
+	});
+
+	test('files are saved in the session\'s folder first; Claude Code is given their names and what the user calls them, never the bytes', async () => {
+		const s = await task();
+		await done(s.id);
+		w.calls.length = 0;
+		const spec: Attachment = { name: '11111111-2222-4333-8444-555555555555.pdf', mediaType: 'application/pdf', data: 'JVBERg==', url: '', file: { label: 'Spec v2.pdf', size: 4 } };
+		await agents.send(s.id, 'Build what this says', { images: [image('a.png'), spec] });
+		expect(w.sent('agent_image_save').map((c) => c.args.name)).toEqual(['a.png']);
+		expect(w.sent('agent_file_save').map((c) => c.args)).toEqual([{ id: s.id, name: spec.name, data: 'JVBERg==' }]);
+		const order = w.calls.map((c) => c.cmd);
+		expect(order.indexOf('agent_file_save')).toBeLessThan(order.indexOf('agent_start'));
+		expect(options(starts()[0])).toMatchObject({ images: ['a.png'], files: [{ name: spec.name, label: 'Spec v2.pdf' }] });
+		expect(JSON.stringify(starts()[0])).not.toContain('JVBERg==');
+		expect(now(s).items.at(-1)).toEqual({ kind: 'user', text: 'Build what this says', images: ['a.png'], files: [{ name: spec.name, label: 'Spec v2.pdf', size: 4 }] });
+	});
+
+	test('a file alone is a message, and a message without one says nothing of files', async () => {
+		const s = await task();
+		await done(s.id);
+		expect('files' in options(starts()[0])).toBe(false);
+		await agents.send(s.id, '', { images: [{ name: 'f1.log', mediaType: 'text/plain', data: 'eA==', url: '', file: { label: 'server.log', size: 1 } }] });
+		expect(starts()[1]).toMatchObject({ prompt: '', options: { images: [], files: [{ name: 'f1.log', label: 'server.log' }] } });
+		expect(now(s).status).toBe('running');
 	});
 
 	test('images are saved in the session\'s folder first, and Claude Code is given their names only', async () => {

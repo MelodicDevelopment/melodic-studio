@@ -73,6 +73,8 @@ function read(root: Element | ShadowRoot): string {
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]);
 const png = (name = 'shot.png'): File => new File([PNG], name, { type: 'image/png' });
 const waiting = (name: string): Attachment => ({ name, mediaType: 'image/png', data: 'AAAA', url: 'data:image/png;base64,AAAA' });
+/** A file that is not an image, as it waits: under a name of ours, with the user's name and its size beside it. */
+const waitingFile = (name: string, label: string, size: number): Attachment => ({ name, mediaType: 'application/octet-stream', data: 'AAAA', url: '', file: { label, size } });
 
 /** A composer: the zone, a text box in it, and `ms-attach` for `box`. */
 async function composer(props: Record<string, unknown> = {}): Promise<{ zone: HTMLElement; field: HTMLElement; el: HTMLElement }> {
@@ -139,6 +141,16 @@ describe('images waiting to go with a message', () => {
 		expect(el.hasAttribute('hidden')).toBe(true);
 	});
 
+	test('a file that is not an image waits by its own name and size, and can be taken out again', async () => {
+		agents.attached.set({ s1: [waitingFile('1f.pdf', 'Quarterly report.pdf', 2_340_000), waiting('a.png'), waitingFile('2f.log', 'server.log', 812)] });
+		const { el } = await composer();
+		expect(read(el)).toBe('Quarterly report.pdf 2.3 MB server.log 812 bytes');
+		expect(all(el, 'img').length).toBe(1);
+		await click(find(el, 'button[aria-label="Remove Quarterly report.pdf"]'));
+		expect(agents.attached().s1.map((a) => a.name)).toEqual(['a.png', '2f.log']);
+		expect(read(el)).toBe('server.log 812 bytes');
+	});
+
 	test('shows that one is still being made ready', async () => {
 		const { el } = await composer();
 		agents.attaching.set({ s1: 1 });
@@ -150,10 +162,10 @@ describe('images waiting to go with a message', () => {
 		expect(el.hasAttribute('hidden')).toBe(true);
 	});
 
-	test('with `pick` it also has the Image button and says how else an image gets in', async () => {
+	test('with `pick` it also has the Attach button and says what it takes and how', async () => {
 		const { el } = await composer({ pick: true });
 		expect(el.hasAttribute('hidden')).toBe(false);
-		expect(read(el)).toBe('Image or paste a screenshot, or drop an image here');
+		expect(read(el)).toBe('Attach any file: pick it, drop it here, or paste a screenshot');
 	});
 });
 
@@ -174,12 +186,26 @@ describe('a paste', () => {
 		expect(e.defaultPrevented).toBe(false);
 	});
 
-	test('of a file that is not an image is left alone', async () => {
+	test('of a copied file that is not an image goes with the message too', async () => {
 		const got = taken();
 		const { field } = await composer();
 		const e = paste(field, [new File(['%PDF'], 'notes.pdf', { type: 'application/pdf' })]);
-		expect(got).toEqual([]);
-		expect(e.defaultPrevented).toBe(false);
+		expect(got).toEqual([{ box: 's1', names: ['notes.pdf'] }]);
+		expect(e.defaultPrevented).toBe(true);
+	});
+
+	test('of a file of any kind ends as its name and size, kept under a name of ours with its own extension', async () => {
+		const { field, el } = await composer();
+		paste(field, [new File(['id,total\n1,20\n'], 'Orders 2026.CSV', { type: 'text/csv' })]);
+		await vi.waitFor(() => expect(agents.attached().s1?.length).toBe(1));
+		await settle();
+		const [file] = agents.attached().s1;
+		expect(file.name).toMatch(/^[0-9a-f-]{36}\.csv$/);
+		expect(file.file).toEqual({ label: 'Orders 2026.CSV', size: 14 });
+		expect(atob(file.data)).toBe('id,total\n1,20\n');
+		expect(file.url).toBe('');
+		expect(read(el)).toBe('Orders 2026.CSV 14 bytes');
+		expect(w.toasts).toEqual([]);
 	});
 
 	test('somewhere else on the page is not this box\u2019s', async () => {
@@ -256,17 +282,18 @@ describe('a paste', () => {
 		}
 	});
 
-	test('of something that only claims to be an image is refused in words', async () => {
+	test('of an image this computer cannot draw (an SVG, a HEIC) goes as a file, for Claude to read as it is', async () => {
 		vi.stubGlobal('createImageBitmap', async () => {
 			throw new Error('cannot decode');
 		});
 		try {
 			const { field, el } = await composer();
-			paste(field, [new File(['not an image at all'], 'fake.png', { type: 'image/png' })]);
-			await vi.waitFor(() => expect(w.toasts.length).toBe(1));
-			expect(w.toasts[0]).toMatchObject({ kind: 'error', title: 'That image was not added' });
-			expect(agents.attached().s1 ?? []).toEqual([]);
+			paste(field, [new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'logo.svg', { type: 'image/svg+xml' })]);
+			await vi.waitFor(() => expect(agents.attached().s1?.length).toBe(1));
 			await settle();
+			expect(agents.attached().s1[0].file?.label).toBe('logo.svg');
+			expect(agents.attached().s1[0].name).toMatch(/\.svg$/);
+			expect(w.toasts).toEqual([]);
 			expect(all(el, 'img')).toEqual([]);
 		} finally {
 			vi.unstubAllGlobals();
@@ -280,7 +307,7 @@ describe('a drop in the browser preview', () => {
 		const over = drag('dragover', field, [png()]);
 		await settle();
 		expect(over.defaultPrevented).toBe(true);
-		expect(read(el)).toBe('Drop the image here');
+		expect(read(el)).toBe('Drop to attach');
 		drag('dragleave', document, [png()]);
 		await settle();
 		expect(el.hasAttribute('hidden')).toBe(true);
@@ -294,15 +321,15 @@ describe('a drop in the browser preview', () => {
 		expect(el.hasAttribute('hidden')).toBe(true);
 	});
 
-	test('an image dropped in the zone goes with the message; other files dropped with it do not', async () => {
+	test('what is dropped in the zone goes with the message, images and other files alike', async () => {
 		const got = taken();
 		const { field, el } = await composer();
 		drag('dragover', field, [png()]);
 		const drop = drag('drop', field, [png('a.png'), new File(['x'], 'notes.txt', { type: 'text/plain' })]);
 		await settle();
 		expect(drop.defaultPrevented).toBe(true);
-		expect(got).toEqual([{ box: 's1', names: ['a.png'] }]);
-		expect(read(el)).not.toContain('Drop the image here');
+		expect(got).toEqual([{ box: 's1', names: ['a.png', 'notes.txt'] }]);
+		expect(read(el)).not.toContain('Drop to attach');
 	});
 
 	test('a drop outside the zone is not taken', async () => {
@@ -314,11 +341,12 @@ describe('a drop in the browser preview', () => {
 	});
 });
 
-describe('the Image button', () => {
-	test('opens the file picker, which offers the four kinds Claude reads', async () => {
+describe('the Attach button', () => {
+	test('opens the file picker, which offers files of every kind', async () => {
 		const el = await mount('ms-attach-button', { box: 's1' });
 		const input = find<HTMLInputElement>(el, 'input[type=file]')!;
-		expect(input.accept).toBe('image/png,image/jpeg,image/gif,image/webp');
+		expect(input.accept).toBe('');
+		expect(read(el)).toBe('Attach');
 		expect(input.multiple).toBe(true);
 		let opened = 0;
 		input.click = () => void opened++;
