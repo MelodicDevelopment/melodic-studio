@@ -1,0 +1,39 @@
+name: Retry
+
+# GitHub's hosted macOS runners are often all taken: the job waits 15 minutes, never gets one, and is
+# cancelled ("The job was not acquired by Runner of type hosted even after multiple attempts"), which
+# fails the run with nothing wrong in it. This re-runs such a run's failed jobs by itself, twice at
+# most. Only that case: a job that ran and failed, or a run somebody cancelled, is left alone.
+# A re-run waits for the same runners: the ones done by hand got one within 10 minutes.
+
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    name: Re-run jobs that never got a runner
+    if: ${{ github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3 }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          # Jobs of this attempt that were cancelled before their first step.
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and ((.steps // []) | length) == 0) | .id')
+          for job in $jobs; do
+            if gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
+              echo "Job $job never got a runner: re-running the failed jobs of run $RUN (attempt $ATTEMPT)."
+              gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
+              exit 0
+            fi
+          done
+          echo "No job of run $RUN was left without a runner: nothing to re-run."

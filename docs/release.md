@@ -76,6 +76,14 @@ git push && git push --tags
 - The release title is `Melodic Studio v0.2.0 — <subject of the tagged commit>` and its notes are that commit's body, so write the commit message for the people who will read the release page.
 - `npm run bump` with no arguments prints the current version and fails if the three version files disagree.
 
+## When macOS gets no runner
+
+The macOS build takes 7 to 10 minutes once it starts. What goes wrong is before that: GitHub often has no Apple-silicon runner free, the job waits 15 minutes and is cancelled ("The job was not acquired by Runner of type hosted even after multiple attempts"), and the run fails with nothing wrong in it. Up to v0.19.0 that happened in 3 of 7 releases, mostly on weekday afternoons (UTC).
+
+- `.github/workflows/retry.yml` sees such a run end and re-runs its failed jobs by itself, twice at most. It only acts on a job that never got a runner: a build that failed, or a run somebody cancelled, is left alone. The draft and the other platforms' installers are kept; the release is published when macOS is in.
+- A re-run waits for the same Apple-silicon runners; the ones done by hand got one within 10 minutes. The CI workflow is re-run the same way.
+- Not done, on purpose (Rick, 2026-12-09): sending the re-run to GitHub's Intel Mac runners, which would cross-compile the same app from a pool of their own. macOS 26 is the last to run on Intel, so those runners have an end.
+
 ## Trying the build without releasing
 
 Actions → Release → Run workflow builds the same installers from any branch and attaches them to the workflow run as artifacts. No tag, no release.
