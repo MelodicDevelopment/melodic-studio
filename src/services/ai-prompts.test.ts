@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { INVESTIGATE_RULES, INVESTIGATE_STEPS, branchNamePrompt, fixFindingsPrompt, fixProblemsPrompt, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, reviewPrompt, type InvestigateInput } from './ai-prompts.ts';
+import { INSTALL_RULES, INVESTIGATE_RULES, INVESTIGATE_STEPS, branchNamePrompt, fixFindingsPrompt, fixProblemsPrompt, pipelineCodePrompt, pipelineFixPrompt, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, reviewPrompt, type InvestigateInput } from './ai-prompts.ts';
 
 const INPUT: InvestigateInput = {
 	description: '',
@@ -212,4 +212,18 @@ test('the recording helper is the language of the target, else of the error, and
 	// A compose target runs in a container, which cannot write the recording file whatever it is written in.
 	assert.equal(recordingRuntime('docker', 'node'), null);
 	assert.equal(recordingRuntime('toString', 'constructor'), null);
+});
+
+test('a task in a new worktree is told to install what the tests need, and may', () => {
+	// Rick, 2026-12-11: four fixes went by on "vitest: command not found", Claude declining to install anything.
+	assert.ok(INSTALL_RULES.every((rule) => /^Bash\((npm ci|npm install|pnpm install|yarn install|bun install|composer install):\*\)$/.test(rule)), 'installs of the project only');
+	for (const code of [pipelineCodePrompt(''), pipelineCodePrompt('', { task: 'Fix a typo', kind: 'quick' })]) {
+		assert.match(code, /new worktree, so before you end this step make sure what those tests need is installed/);
+		assert.match(code, /needs no asking/);
+	}
+	const failed = pipelineFixPrompt({ fix: 1, of: 3, findings: [], tests: { ok: false, summary: 'npm test (in engine): Tests failed (exit code 127)', failures: [], output: 'sh: vitest: command not found' } });
+	assert.match(failed, /exit code 127, a module or package that cannot be found\), that is the new worktree and not your change: install them/);
+	assert.match(failed, /change no code for it/);
+	const reviewOnly = pipelineFixPrompt({ fix: 1, of: 3, findings: [{ file: 'a.ts', line: 1, severity: 'bug', title: 'x', detail: '' }], tests: { ok: true, summary: 'Tests passed', failures: [], output: '' } });
+	assert.doesNotMatch(reviewOnly, /not installed/);
 });

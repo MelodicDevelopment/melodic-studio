@@ -1366,6 +1366,14 @@ const KIND_NOTES: Record<string, string> = {
 	chore: 'This is a chore: nothing should behave differently afterwards. Do not change what the code does, only how it is written or organised.',
 };
 
+/**
+ * What a task in a worktree of its own may run without asking: the project's own install of its dependencies,
+ * which a new worktree lacks (git checks out only what it tracks). Claude is told of them by `INSTALL_NOTE`
+ * in agent.rs; change both together. Checked with 2.1.345: with the rule `npm ci --prefix engine` and
+ * `cd engine && npm ci` both run, without it the command is refused.
+ */
+export const INSTALL_RULES = ['Bash(npm ci:*)', 'Bash(npm install:*)', 'Bash(pnpm install:*)', 'Bash(yarn install:*)', 'Bash(bun install:*)', 'Bash(composer install:*)'];
+
 /** Tools the planning turn may use: reading only. */
 export const PLAN_TOOLS = ['Read', 'Grep', 'Glob'];
 
@@ -1402,7 +1410,7 @@ export function pipelineCodePrompt(answer: string, quick: { task: string; kind: 
 	const rules = `Rules for this step:
 - Work only in this checkout. Add or update tests so that what you built is covered.
 - Do not commit, push, or switch branches: Melodic Studio commits and pushes your work as soon as this step ends, then reviews it and runs the tests. You will hear back about anything that fails.
-- Do not try to run the test suite yourself: Studio runs it next.
+- Do not try to run the test suite yourself: Studio runs it next, every test script of the project, in this checkout. It is a new worktree, so before you end this step make sure what those tests need is installed: where a folder with a test script has no installed dependencies (a \`package.json\` with no \`node_modules\` beside it or above it, a \`composer.json\` with no \`vendor\`), install them as the project does (\`npm ci --prefix <folder>\`). That is allowed here and needs no asking.
 - End with the brief as always: \`did:\` is what you built, in one sentence, and becomes the commit message.`;
 	if (quick) {
 		return `[pipeline-code]
@@ -1428,7 +1436,7 @@ Fix ${input.fix} of ${input.of}. Melodic Studio committed your work, had it revi
 		parts.push(`The review found ${input.findings.length === 1 ? 'this' : 'these'}. Fix each one, or, if you are sure one is wrong, leave it and say why in one sentence:\n${fenced('', lines.join('\n'))}`);
 	}
 	if (input.tests && !input.tests.ok) {
-		parts.push(`The tests failed: ${input.tests.summary}.${input.tests.failures.length ? ` Failing: ${input.tests.failures.join('; ')}.` : ''} The end of their output:\n${fenced('', input.tests.output.slice(-14_000) || '(no output)')}`);
+		parts.push(`The tests failed: ${input.tests.summary}.${input.tests.failures.length ? ` Failing: ${input.tests.failures.join('; ')}.` : ''} The end of their output:\n${fenced('', input.tests.output.slice(-14_000) || '(no output)')}\nIf they failed because the project's dependencies are not installed in this checkout (a command that was not found, exit code 127, a module or package that cannot be found), that is the new worktree and not your change: install them as the project does (\`npm ci --prefix <folder>\`, allowed here without asking) and change no code for it. Studio runs the tests again when this step ends.`);
 	}
 	parts.push(`Rules: fix the cause, in the code or in a test that is itself wrong. Never delete, skip or weaken a test just to make it pass. Do not commit, push, or run the test suite yourself: Studio does that when this step ends. \`did:\` in the brief says what you fixed, in one sentence.`);
 	return parts.join('\n\n');

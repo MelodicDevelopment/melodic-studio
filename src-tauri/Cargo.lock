@@ -2204,7 +2204,7 @@ dependencies = [
 
 [[package]]
 name = "melodic-studio"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "base64 0.23.1",
  "libc",

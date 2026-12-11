@@ -40,6 +40,7 @@ const turns = (): Call[] => w.sent('agent_start').filter((c) => !quick(c));
 /** One-shot questions (the review). */
 const asks = (): Call[] => w.sent('agent_start').filter(quick);
 const prompt = (c: Call | undefined): string => String(c?.args.prompt ?? '');
+const INSTALL_RULES = ['Bash(npm ci:*)', 'Bash(npm install:*)', 'Bash(pnpm install:*)', 'Bash(yarn install:*)', 'Bash(bun install:*)', 'Bash(composer install:*)'];
 const options = (c: Call | undefined): Record<string, unknown> => (c?.args.options ?? {}) as Record<string, unknown>;
 const session = (id: string): AgentSession => agents.get(id)!;
 const pipe = (id: string): Pipeline => session(id).pipeline!;
@@ -181,6 +182,7 @@ describe('starting a task', () => {
 		expect(turn.args.mode).toBe('default');
 		expect(options(turn).tools).toEqual(['Read', 'Grep', 'Glob']);
 		expect(options(turn).builtin).toEqual(['Read', 'Grep', 'Glob']);
+		expect(options(turn).installs).toBeUndefined(); // a plan only reads: nothing to install for
 		expect(pipe(id).step).toBe('plan');
 		expect(pipe(id).steps.plan.state).toBe('run');
 		expect(pipe(id).waiting).toBe(false);
@@ -195,7 +197,8 @@ describe('starting a task', () => {
 		expect(prompt(turns()[0])).toMatch(/^\[pipeline-code\]/);
 		expect(prompt(turns()[0])).toContain(TASK);
 		expect(turns()[0].args.mode).toBe('acceptEdits');
-		expect(options(turns()[0]).tools).toBeUndefined();
+		expect(options(turns()[0])).toMatchObject({ tools: INSTALL_RULES, installs: true });
+		expect(options(turns()[0]).builtin).toBeUndefined();
 		expect(options(turns()[0]).builtin).toBeUndefined();
 	});
 
@@ -293,7 +296,8 @@ describe('the plan', () => {
 		expect(prompt(code)).toContain('Yes, restart it');
 		expect(code.args.mode).toBe('acceptEdits');
 		expect(code.args.resume).toBe('claude-session-1');
-		expect(options(code).tools).toBeUndefined();
+		expect(options(code)).toMatchObject({ tools: INSTALL_RULES, installs: true });
+		expect(options(code).builtin).toBeUndefined();
 		const p = pipe(id);
 		expect(p.step).toBe('code');
 		expect(p.waiting).toBe(false);
@@ -1028,7 +1032,8 @@ describe('a message typed along the way', () => {
 		const more = turns()[2];
 		expect(prompt(more)).toBe('Rename the helper to wrapAround');
 		expect(more.args.mode).toBe('acceptEdits');
-		expect(options(more).tools).toBeUndefined();
+		expect(options(more)).toMatchObject({ tools: INSTALL_RULES, installs: true });
+		expect(options(more).builtin).toBeUndefined();
 		expect(pipe(id).step).toBe('code');
 		expect(pipe(id).waiting).toBe(false);
 		await endTurn(id, { did: 'Renamed the helper.' });

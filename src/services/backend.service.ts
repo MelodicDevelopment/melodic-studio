@@ -75,6 +75,8 @@ export interface AgentRunOptions {
 	builtin?: string[];
 	/** A task's turn: Claude ends it with a brief (BRIEF_RULES in agent.rs; parsed by shared/brief.ts). */
 	brief?: boolean;
+	/** The turn is in a worktree made for the task: Claude is told it may install the project's dependencies there. */
+	installs?: boolean;
 	/** The turn belongs to an investigation: it gets Studio's own tools for running the app and none of the user's settings. */
 	investigate?: { target: string | null };
 	/** Images that go with the message, by the names they were saved under for this session (`agentImageSave`). */

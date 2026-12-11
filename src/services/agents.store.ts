@@ -30,7 +30,7 @@ import { samePath } from './agent-paths';
 import { prepare, type Attachment } from './agent-images';
 import { IMAGE_TYPES, MAX_ATTACHED } from '../shared/images';
 import { TerminalStore } from './terminal.store';
-import { INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixFindingsPrompt, fixProblemsPrompt, pipelineReviewNote, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, type Finding, type InvestigationReport } from './ai-prompts';
+import { INSTALL_RULES, INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixFindingsPrompt, fixProblemsPrompt, pipelineReviewNote, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, type Finding, type InvestigationReport } from './ai-prompts';
 import { ReviewService, silentPasses, type ReviewRun } from './review.service';
 import { LspService, type Impact, type Problem } from './lsp.service';
 import { changesSince, languageOf } from './lsp/protocol';
@@ -1468,7 +1468,10 @@ export class AgentsStore {
 			} else {
 				// A task ends each turn with a brief (BRIEF_RULES in agent.rs), which lists show instead of the reply.
 				const turn = options.turn ?? {};
-				const limits = { ...(turn.tools ? { tools: turn.tools } : {}), ...(turn.builtin ? { builtin: turn.builtin } : {}) };
+				// In a worktree of its own a task may install what the project needs (the worktree has only what git
+				// tracks); a turn with tools of its own, such as the plan's, keeps exactly those.
+				const installs = session.isolated && !turn.tools && !turn.builtin ? { tools: INSTALL_RULES, installs: true } : {};
+				const limits = { ...installs, ...(turn.tools ? { tools: turn.tools } : {}), ...(turn.builtin ? { builtin: turn.builtin } : {}) };
 				await this.backend.agentStart(session.repoId, session.cwd, id, text, turn.mode ?? session.mode, session.sessionId, { brief: true, ...carried, ...limits, ...model });
 			}
 		} catch (e) {

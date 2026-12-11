@@ -59,6 +59,9 @@ pub struct RunOptions {
     pub files: Vec<Attached>,
     /// A task's turn: Claude ends it with a brief (`BRIEF_RULES`), which the window takes out of the reply.
     pub brief: bool,
+    /// The turn runs in a worktree made for the task, which has only what git tracks: Claude is told it
+    /// may install the project's dependencies there (`INSTALL_NOTE`). The window sends the rules that allow it.
+    pub installs: bool,
 }
 
 /// What a task is told about its replies, appended to Claude Code's own system prompt every turn
@@ -72,6 +75,12 @@ End the last message of every turn with a fenced code block that opens with exac
 `did:` what this turn did or found, one plain sentence of at most 25 words; \
 `needs:` what the person must do or decide next, one sentence, or the single word nothing; \
 and only when needs is a question with two or three obvious short answers, one `choice:` line per answer, each at most five words, worded so it can be sent back to you as the reply.";
+
+/// What a task in a worktree of its own is told about missing dependencies, appended like `BRIEF_RULES`
+/// and under the same limits (one line, no quotes, `%` or `|`). The commands it names are the ones the
+/// window pre-approves (`INSTALL_RULES` in ai-prompts.ts); change both together. Without it Claude saw the
+/// tests fail on a missing `vitest` four fixes in a row and would not install anything (Rick, 2026-12-11).
+pub const INSTALL_NOTE: &str = "This checkout is a git worktree made for this task and holds only what git tracks, so what the project installs (node_modules, vendor) may be missing. When a command, a build or the tests of the project need it, install it yourself with the install command of the project, without asking: that is part of the work and is approved here. Approved are npm ci, npm install, pnpm install, yarn install, bun install and composer install; for a package in a subfolder name the folder (npm ci --prefix engine), and give the command a timeout of several minutes. If the install itself fails, for example on a private registry that wants a sign-in, stop and say so in needs.";
 
 /// More than this in one message is refused: so many images, and so many attachments in all.
 const MAX_IMAGES: usize = 10;
@@ -131,8 +140,10 @@ fn turn_args(mode: &str, resume: Option<&str>, options: &RunOptions, mcp: Option
     if let Some(model) = options.model.as_deref().filter(|m| plain(m, "-._[]")) {
         args.extend(["--model".to_string(), model.to_string()]);
     }
-    if options.brief {
-        args.extend(["--append-system-prompt".to_string(), BRIEF_RULES.to_string()]);
+    // One option for both: given twice, only the last would count.
+    let told: Vec<&str> = [(options.brief, BRIEF_RULES), (options.installs, INSTALL_NOTE)].into_iter().filter(|(on, _)| *on).map(|(_, text)| text).collect();
+    if !told.is_empty() {
+        args.extend(["--append-system-prompt".to_string(), told.join(" ")]);
     }
     match (options.builtin.as_deref(), options.tools.as_deref()) {
         (Some(names), _) => {
@@ -394,6 +405,15 @@ mod tests {
         let at = briefed.iter().position(|a| a == "--append-system-prompt").expect("a task turn asks for a brief");
         assert_eq!(briefed[at + 1], BRIEF_RULES);
         assert_eq!(briefed[briefed.len() - 2..], ["--allowedTools", "Read"], "the allow-list stays last");
+
+        let fresh = args("acceptEdits", None, RunOptions { brief: true, installs: true, tools: Some(vec!["Bash(npm ci:*)".into()]), ..Default::default() });
+        let at = fresh.iter().position(|a| a == "--append-system-prompt").expect("told once");
+        assert_eq!(fresh[at + 1], format!("{BRIEF_RULES} {INSTALL_NOTE}"), "one option carries both");
+        assert_eq!(fresh.iter().filter(|a| *a == "--append-system-prompt").count(), 1);
+        assert_eq!(fresh[fresh.len() - 2..], ["--allowedTools", "Bash(npm ci:*)"]);
+        for text in [BRIEF_RULES, INSTALL_NOTE] {
+            assert!(!text.contains(['"', '%', '|', '\n']), "an argument to a .cmd shim on Windows");
+        }
         assert!(!args("acceptEdits", None, RunOptions::default()).contains(&"--append-system-prompt".to_string()));
         assert!(!BRIEF_RULES.contains(['\n', '"', '%', '|']), "the rules must pass through a .cmd shim");
         assert!(turn_args("default", None, &RunOptions { builtin: Some(vec!["Read,Edit".into()]), ..Default::default() }, None, None).is_err());

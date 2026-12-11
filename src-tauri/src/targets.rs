@@ -199,6 +199,13 @@ fn package_manager(files: &BTreeSet<String>) -> Option<&'static str> {
     }
 }
 
+/// A script that runs the tests again on every change and so never ends (`test:watch`, `vitest --watch`):
+/// one to start from the toolbar, not one a pipeline's Test step can wait for. `--watch=false` is the opposite.
+fn watches(name: &str, command: &str) -> bool {
+    name.split([':', '-', '.', '_']).any(|part| part.eq_ignore_ascii_case("watch"))
+        || command.split_whitespace().any(|word| word == "--watch" || word == "--watchAll" || word == "--watch=true" || word == "--watchAll=true")
+}
+
 fn node(dir: &Dir, manager: &str, out: &mut Vec<Target>) {
     let Some(text) = dir.text("package.json") else { return };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { return };
@@ -212,7 +219,7 @@ fn node(dir: &Dir, manager: &str, out: &mut Vec<Target>) {
         if (name.starts_with("pre") && scripts.contains_key(&name[3..])) || (name.starts_with("post") && scripts.contains_key(&name[4..])) {
             continue;
         }
-        let test = name == "test" || name.starts_with("test:");
+        let test = (name == "test" || name.starts_with("test:")) && !watches(name, command.as_str().unwrap_or_default());
         let argv: Vec<&str> = if name == "test" || name == "start" { vec![manager, name] } else { vec![manager, "run", name] };
         out.push(Target::new(Runtime::Node, if test { Kind::Test } else { Kind::Run }, dir.rel, name, name, &group, "package.json", &argv));
     }
@@ -422,7 +429,8 @@ fn php(dir: &Dir, out: &mut Vec<Target>) {
         if name.is_empty() || name.starts_with('-') || COMPOSER_EVENTS.contains(&name.as_str()) || !(command.is_string() || command.is_array()) {
             continue;
         }
-        let test = name == "test" || name.starts_with("test:");
+        let lines: Vec<&str> = command.as_str().into_iter().chain(command.as_array().into_iter().flatten().filter_map(|c| c.as_str())).collect();
+        let test = (name == "test" || name.starts_with("test:")) && !lines.iter().any(|line| watches(name, line));
         // Composer stops a script after five minutes by itself, which a server or a watcher outlives.
         out.push(Target::new(Runtime::Php, if test { Kind::Test } else { Kind::Run }, dir.rel, &format!("script/{name}"), name, &group, "composer.json", &["composer", "run-script", "--timeout=0", name]));
     }
@@ -606,6 +614,16 @@ mod tests {
         );
         let kinds: Vec<Kind> = discover(&f.0).iter().map(|t| t.kind).collect();
         assert_eq!(kinds, [Kind::Run, Kind::Run, Kind::Test, Kind::Run, Kind::Run, Kind::Test]);
+    }
+
+    #[test]
+    fn a_script_that_watches_is_not_a_test_run() {
+        let f = Fixture::new("watch");
+        f.file("package.json", r#"{ "scripts": { "test": "vitest run", "test:watch": "vitest", "test:tdd": "jest --watch", "test:ci": "ng test --watch=false", "test:unit": "vitest run unit" } }"#)
+            .file("composer.json", r#"{ "scripts": { "test": "phpunit", "test:watch": ["phpunit-watcher watch"] } }"#);
+        let tests: Vec<String> = discover(&f.0).iter().filter(|t| t.kind == Kind::Test).map(|t| t.name.clone()).collect();
+        assert_eq!(tests, ["test", "test:ci", "test:unit", "test"], "the watchers stay targets to run, and are not run as the tests");
+        assert_eq!(discover(&f.0).iter().filter(|t| t.kind == Kind::Run).count(), 3);
     }
 
     #[test]

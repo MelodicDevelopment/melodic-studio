@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from 'vitest';
 import { appError, world, type World } from '../test/world';
 import { newPipeline, type Pipeline } from '../shared/pipeline';
-import { INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixProblemsPrompt } from './ai-prompts';
+import { INSTALL_RULES, INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixProblemsPrompt } from './ai-prompts';
 import type { AgentItem, AgentSession, AgentsStore, InvestigateRequest, Investigation, NewTask } from './agents.store';
 import type { Attachment } from './agent-images';
 import type { ChangedFile, InvestigateApproval, RunTarget, Worktree, WorktreeDiff } from './backend.service';
@@ -183,7 +183,7 @@ describe('a task', () => {
 
 	test('its first turn goes to Claude Code in that worktree: the task as written, a new conversation, the brief asked for', async () => {
 		const s = await task({ task: '  Add a shuffle button  ', mode: 'bypassPermissions' });
-		expect(starts()).toEqual([{ id: repoId(), cwd: s.cwd, key: s.id, prompt: 'Add a shuffle button', mode: 'bypassPermissions', resume: null, options: { brief: true, images: [] } }]);
+		expect(starts()).toEqual([{ id: repoId(), cwd: s.cwd, key: s.id, prompt: 'Add a shuffle button', mode: 'bypassPermissions', resume: null, options: { brief: true, images: [], tools: INSTALL_RULES, installs: true } }]);
 		expect(s.items).toEqual([{ kind: 'user', text: 'Add a shuffle button' }]);
 	});
 
@@ -192,6 +192,8 @@ describe('a task', () => {
 		expect(w.sent('worktree_add')).toEqual([]);
 		expect(s).toMatchObject({ isolated: false, cwd: repos.repo()!.path, branch: repos.status()!.branch, base: repos.status()!.head });
 		expect(starts()[0].cwd).toBe(repos.repo()!.path);
+		// The user's own checkout has what it needs already: only a new worktree is told it may install.
+		expect(starts()[0].options).toEqual({ brief: true, images: [] });
 	});
 
 	test('the new branch is in the branch list and the worktree in the list of worktrees', async () => {
