@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_EDGE, MAX_IMAGE_BYTES, fileExt, fitWithin, sendsAsIs, sizeText, sniffImage } from './images.ts';
+import { MAX_EDGE, MAX_IMAGE_BYTES, bytesOf, fileExt, fitWithin, sendsAsIs, sizeText, sniffImage } from './images.ts';
 
 test('an image is known by its first bytes, not its name', () => {
 	assert.equal(sniffImage(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])), 'image/png');
@@ -48,4 +48,10 @@ test('a size is said in the unit a person would use', () => {
 	assert.equal(sizeText(999_499), '999 KB');
 	assert.equal(sizeText(999_500), '1.0 MB');
 	assert.equal(sizeText(2_340_000), '2.3 MB');
+});
+
+test('base64 becomes the bytes it stands for', () => {
+	assert.deepEqual([...bytesOf('')], []);
+	assert.deepEqual([...bytesOf(btoa('a,b\n1,2\n'))], [...new TextEncoder().encode('a,b\n1,2\n')]);
+	assert.deepEqual([...bytesOf('iVBORw0KGgr/AID+')], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0x80, 0xfe]);
 });

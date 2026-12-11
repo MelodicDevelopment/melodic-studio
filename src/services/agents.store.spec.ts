@@ -910,6 +910,8 @@ describe('images with a message', () => {
 			}
 			return path.endsWith('.png') ? { name: 'shot.png', mediaType: 'image/png', data: 'iVBORw0KGgoAAAAAAAAAAA==' } : { name: 'notes.txt', mediaType: '', data: btoa('remember this') };
 		});
+		// The packaged app's content policy refuses a fetch of a `data:` address (Rick, 2026-12-11: every drop failed there).
+		const fetched = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Load failed'));
 		const adding = agents.attachFiles('box', ['/Users/me/Desktop/Reports', '/Users/me/Desktop/notes.txt', '/Users/me/Desktop/shot.png']);
 		await tick(50);
 		await adding;
@@ -921,6 +923,8 @@ describe('images with a message', () => {
 		expect(shot).toMatchObject({ mediaType: 'image/png' });
 		expect(shot.file).toBeUndefined();
 		expect(w.toasts).toEqual([{ kind: 'error', title: 'That file was not added', message: 'A folder cannot be attached. Drop the files in it instead.' }]);
+		expect(fetched).not.toHaveBeenCalled();
+		fetched.mockRestore();
 	});
 
 	test('files are saved in the session\'s folder first; Claude Code is given their names and what the user calls them, never the bytes', async () => {

@@ -56,6 +56,19 @@ export function sniffImage(bytes: Uint8Array): string | null {
 	return null;
 }
 
+/**
+ * Base64 as bytes. Not `fetch('data:…')`: the packaged app's content policy has no `connect-src`, so that is
+ * refused there (and only there: a dev build's page comes from Vite, without the policy).
+ */
+export function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
+	const text = atob(base64);
+	const bytes = new Uint8Array(text.length);
+	for (let i = 0; i < text.length; i++) {
+		bytes[i] = text.charCodeAt(i);
+	}
+	return bytes;
+}
+
 /** The size an image is drawn at so that its longer side is at most `max`. Never larger than it is, never under one pixel. */
 export function fitWithin(width: number, height: number, max = MAX_EDGE): { width: number; height: number } {
 	const scale = Math.min(1, max / Math.max(width, height, 1));

@@ -28,7 +28,7 @@ import { ExplorerStore } from './explorer.store';
 import { WorkspaceStore } from './workspace.store';
 import { samePath } from './agent-paths';
 import { prepare, type Attachment } from './agent-images';
-import { IMAGE_TYPES, MAX_ATTACHED } from '../shared/images';
+import { IMAGE_TYPES, MAX_ATTACHED, bytesOf } from '../shared/images';
 import { TerminalStore } from './terminal.store';
 import { INSTALL_RULES, INVESTIGATE_BUILTIN, INVESTIGATE_RULES, fixFindingsPrompt, fixProblemsPrompt, pipelineReviewNote, investigateCleanup, investigateFollowUp, investigatePrompt, parseInvestigation, recordingRuntime, type Finding, type InvestigationReport } from './ai-prompts';
 import { ReviewService, silentPasses, type ReviewRun } from './review.service';
@@ -1363,7 +1363,7 @@ export class AgentsStore {
 			try {
 				const { name, mediaType, data } = await this.backend.agentFileDropped(path);
 				const type = mediaType || 'application/octet-stream';
-				files.push(new File([await (await fetch(`data:${type};base64,${data}`)).blob()], name, { type }));
+				files.push(new File([bytesOf(data)], name, { type }));
 			} catch (e) {
 				this.toast.error('That file was not added', asAppError(e).message);
 			}
