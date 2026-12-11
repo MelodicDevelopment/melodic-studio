@@ -6,7 +6,7 @@
 import type { RepoOrigin } from '../shared/repo-groups';
 import type { ReviewScope } from '../shared/review-offers';
 import { Injectable } from '@melodicdev/core/injection';
-import { demoFileOp, demoFiles, demoListDir, demoReadFile, demoSearch, demoWriteFile } from './demo-files';
+import { demoFileOp, demoFiles, demoListDir, demoReadFile, demoReadImage, demoSearch, demoWriteFile } from './demo-files';
 import { SEARCH_LIMIT, type SearchOptions, type SearchResult } from '../shared/search';
 import { demoProgram, demoTerminal } from './demo-terminal';
 import { DEMO_AFTER, DEMO_BEFORE, DEMO_DENIED, DEMO_REPORT, DEMO_TARGETS, demoApproval, demoFix, demoReplay, demoRunScript } from './demo-investigate';
@@ -748,6 +748,8 @@ export class BackendService {
 	}
 	listDir(id: string, path: string) { return this.call<TreeEntry[]>('list_dir', { id, path }); }
 	readFile(id: string, path: string) { return this.call<FileContent>('read_file', { id, path }); }
+	/** A picture of the active checkout as base64, for a Markdown file's formatted view. */
+	readImage(id: string, path: string) { return this.call<{ mime: string; data: string }>('read_image', { id, path }); }
 	/** Every file of the active checkout that git tracks or would add, for opening one by name. */
 	listFiles(id: string) { return this.call<{ paths: string[]; truncated: boolean }>('files_list', { id }); }
 	/** Find in files, in the active checkout: `git grep` over tracked and new files. The native side stops at `SEARCH_LIMIT` lines. */
@@ -1825,6 +1827,8 @@ class DemoBackend {
 			case 'read_file':
 			case 'worktree_read':
 				return demoReadFile(String(args.file ?? args.path));
+			case 'read_image':
+				return demoReadImage(String(args.path));
 			case 'write_file':
 				return demoWriteFile(String(args.path), String(args.text));
 			case 'format_tool':

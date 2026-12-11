@@ -229,6 +229,7 @@ pub fn run() {
             commands::files_trash,
             commands::files_import,
             commands::read_file,
+            commands::read_image,
             commands::files_search,
             commands::files_list,
             commands::write_file,

@@ -1,7 +1,7 @@
 import type { FileStatus } from '../services/backend.service';
 
 // These live with the other path helpers; they understand `C:\…` as well as `/…`.
-export { fileName, dirName } from './paths';
+export { fileName, dirName, isMarkdown } from './paths';
 
 export function relativeTime(iso: string | number | null | undefined): string {
 	if (!iso) {

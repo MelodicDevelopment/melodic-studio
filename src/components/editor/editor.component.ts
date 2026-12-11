@@ -6,8 +6,12 @@ import { EditorSettingsStore } from '../../services/editor-settings.store';
 import { html, css } from '@melodicdev/core/template';
 import { RepoStore } from '../../services/repo.store';
 import { ExplorerStore, type OpenFile } from '../../services/explorer.store';
-import { isMac } from '../../services/backend.service';
-import { dirName, fileName, relativeTime } from '../../shared/format';
+import { BackendService, isMac } from '../../services/backend.service';
+import { FileIndexStore } from '../../services/file-index.store';
+import { dirName, fileName, isMarkdown, relativeTime } from '../../shared/format';
+import type { FileIndex } from '../../shared/fuzzy';
+import { docStyles, docView, Locator, parseDoc, type DocHooks } from './markdown-doc';
+import type { Ref } from '../agents/rich-text';
 import { RunStore } from '../../services/run.store';
 import { SearchStore } from '../../services/search.store';
 import { FormatterService } from '../../services/formatter.service';
@@ -17,7 +21,17 @@ function message(icon: string, text: string) {
 	return html`<div class="state"><ml-icon icon=${icon} size="lg"></ml-icon><div>${text}</div></div>`;
 }
 
-function stateOf(self: EditorComponent, tab: OpenFile | null) {
+/** A Markdown file as a page to read. Reading `edited` is what draws it again when its text changes. */
+function pageOf(self: EditorComponent, tab: OpenFile) {
+	self.explorer.edited();
+	const dir = dirName(tab.path);
+	return html`<div class="doc" tabindex="0" @scroll=${self.pageScrolled} @keydown=${self.pageKey}>${docView(parseDoc(self.explorer.text(tab.path) ?? '', dir), dir, self.hooksFor(tab.path))}</div>`;
+}
+
+function stateOf(self: EditorComponent, tab: OpenFile | null, page: boolean) {
+	if (page) {
+		return '';
+	}
 	if (!tab) {
 		return message('files', 'Pick a file on the left to view or edit it.');
 	}
@@ -49,6 +63,9 @@ const MINIMAP_COLUMNS = 100;
 		const notice = explorer.notice();
 		const saving = explorer.saving();
 		const changed = !!tab && !!self.store.status()?.files.some((f) => f.path === tab.path);
+		const markdown = !!tab && tab.kind === 'text' && isMarkdown(tab.path);
+		const page = markdown && explorer.formatted(tab.path);
+		const keys = `${isMac() ? '⌘⇧' : 'Ctrl+Shift+'}V`;
 		return html`
 			${tabs.length
 				? html`
@@ -71,6 +88,14 @@ const MINIMAP_COLUMNS = 100;
 					<div class="filehead">
 						<span class="path"><span class="dir">${dirName(tab.path)}</span><span class="file">${fileName(tab.path)}</span></span>
 						<ms-lsp-status></ms-lsp-status>
+						${markdown
+							? html`
+								<div class="views" role="group" aria-label="How the file is shown">
+									<button class=${page ? 'on' : ''} aria-pressed=${page ? 'true' : 'false'} title="The file as a formatted page (${keys})" @click=${() => explorer.setFormatted(tab.path, true)}><ml-icon icon="eye" size="xs"></ml-icon>Preview</button>
+									<button class=${page ? '' : 'on'} aria-pressed=${page ? 'false' : 'true'} title="The file's text, to edit (${keys})" @click=${() => explorer.setFormatted(tab.path, false)}><ml-icon icon="code" size="xs"></ml-icon>Source</button>
+								</div>
+							`
+							: ''}
 						${tab.dirty ? html`<span class="hint">Unsaved · ${isMac() ? '⌘S' : 'Ctrl+S'}</span>` : ''}
 						${changed ? html`<ml-button variant="ghost" size="sm" @ml:click=${() => self.showChanges(tab.path)}>View changes</ml-button>` : ''}
 						${tab.dirty ? html`<ml-button variant="outline" size="sm" ?loading=${saving === tab.path} @ml:click=${() => explorer.save(tab.path)}>Save</ml-button>` : ''}
@@ -99,8 +124,8 @@ const MINIMAP_COLUMNS = 100;
 			<div class="body">
 				<!-- monaco-component: with fixedOverflowWidgets the context menu is attached here, outside .monaco-editor,
 				     and Monaco defines its theme colours (--vscode-*) only on those two classes. -->
-				<div class="host monaco-component ${tab?.kind === 'text' && self.ready ? '' : 'off'}"></div>
-				${stateOf(self, tab)}
+				<div class="host monaco-component ${tab?.kind === 'text' && self.ready && !page ? '' : 'off'}"></div>
+				${page && tab ? pageOf(self, tab) : ''} ${stateOf(self, tab, page)}
 			</div>
 		`;
 	},
@@ -213,6 +238,37 @@ const MINIMAP_COLUMNS = 100;
 			font-size: 12px;
 			color: var(--ml-color-text-muted);
 		}
+		/* Preview / Source, for a Markdown file (the List / Board switch of the Agents page). */
+		.views {
+			flex: none;
+			display: flex;
+			gap: 2px;
+			padding: 2px;
+			border: 1px solid var(--ml-color-border);
+			border-radius: 8px;
+		}
+		.views button {
+			all: unset;
+			display: inline-flex;
+			align-items: center;
+			gap: 5px;
+			height: 20px;
+			padding: 0 9px;
+			border-radius: 6px;
+			font-size: 12px;
+			font-weight: 600;
+			color: var(--ml-color-text-muted);
+			cursor: pointer;
+		}
+		.views button.on {
+			background: var(--ms-seg-on);
+			box-shadow: var(--ms-seg-shadow);
+			color: var(--ml-color-text);
+		}
+		.views button:focus-visible {
+			outline: 2px solid var(--ml-color-primary);
+			outline-offset: 2px;
+		}
 
 		.notice {
 			flex: none;
@@ -277,6 +333,7 @@ const MINIMAP_COLUMNS = 100;
 			gap: 10px;
 			color: var(--ml-color-text-muted);
 		}
+		${docStyles}
 	`,
 })
 export class EditorComponent {
@@ -285,6 +342,8 @@ export class EditorComponent {
 	@Service(EditorSettingsStore) private readonly _settings!: EditorSettingsStore;
 	@Service(RunStore) private readonly _runs!: RunStore;
 	@Service(SearchStore) private readonly _search!: SearchStore;
+	@Service(FileIndexStore) private readonly _index!: FileIndexStore;
+	@Service(BackendService) private readonly _backend!: BackendService;
 
 	elementRef!: HTMLElement;
 	/** Monaco is loaded and mounted. */
@@ -299,6 +358,116 @@ export class EditorComponent {
 	private _gone = false;
 	private _crashMarks: Monaco.editor.IEditorDecorationsCollection | null = null;
 	private _crashClock = 0;
+
+	/** The checkout's pictures a page has asked for, as addresses it can show; null for one that cannot be shown. */
+	pictures: Record<string, string | null> = {};
+	private readonly _reading = new Set<string>();
+	private _located: { index: FileIndex; locator: Locator } | null = null;
+	private _indexAsked = false;
+	/** The page on screen and where each one was scrolled to, so coming back to a file finds its place. */
+	private _page: string | null = null;
+	private readonly _pageTops = new Map<string, number>();
+
+	/** The files of the checkout, to tell which of a page's references lead somewhere; null until they are listed. */
+	private locator(): Locator | null {
+		// Read again the first time a page asks: files come and go, and the list may be from an earlier visit.
+		if (!this._indexAsked) {
+			this._indexAsked = true;
+			void this._index.load();
+		}
+		const index = this._index.list()?.index ?? null;
+		if (!index) {
+			return null;
+		}
+		if (this._located?.index !== index) {
+			this._located = { index, locator: new Locator(index.paths) };
+		}
+		return this._located.locator;
+	}
+
+	/** What the page of the Markdown file at `path` asks for: its links followed, its references found, its pictures read. */
+	hooksFor(path: string): DocHooks {
+		const dir = dirName(path);
+		const locator = this.locator();
+		return {
+			follow: (ref) => void this.follow(ref),
+			locate: (to) => locator?.find(to, dir) ?? null,
+			picture: (at) => {
+				if (at in this.pictures) {
+					return this.pictures[at];
+				}
+				if (!this._reading.has(at)) {
+					this._reading.add(at);
+					void this.explorer.picture(at).then((address) => {
+						this._reading.delete(at);
+						if (!this._gone) {
+							this.pictures = { ...this.pictures, [at]: address };
+						}
+					});
+				}
+				return undefined;
+			},
+		};
+	}
+
+	/** A link of the page: a heading of it, a web address, or a file or folder of the checkout. */
+	private async follow(ref: Ref): Promise<void> {
+		if (ref.kind === 'url' && ref.url.startsWith('#')) {
+			let name = ref.url.slice(1);
+			try {
+				name = decodeURIComponent(name);
+			} catch {
+				/* as written */
+			}
+			const headings = this.elementRef?.shadowRoot?.querySelectorAll<HTMLElement>('.doc [data-anchor]') ?? [];
+			[...headings].find((h) => h.dataset.anchor === name.toLowerCase())?.scrollIntoView({ block: 'start' });
+		} else if (ref.kind === 'url') {
+			await this._backend.openUrl(ref.url).catch(() => this.store.fail({ kind: 'error', message: `Could not open ${ref.url}` }));
+		} else if (ref.kind === 'file') {
+			if (this._located?.locator.isFolder(ref.path)) {
+				this.explorer.showFolder(ref.path);
+			} else if (ref.line) {
+				await this.explorer.openAt(ref.path, ref.line, ref.column ?? 1);
+			} else {
+				this.explorer.open(ref.path, true);
+			}
+		}
+	}
+
+	readonly pageScrolled = (e: Event): void => {
+		if (this._page) {
+			this._pageTops.set(this._page, (e.currentTarget as HTMLElement).scrollTop);
+		}
+	};
+
+	/** Cmd/Ctrl+Shift+V on the page goes to the text, as the same keys in the text come here. */
+	readonly pageKey = (e: KeyboardEvent): void => {
+		if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+			e.preventDefault();
+			this.togglePage();
+		}
+	};
+
+	private togglePage(): void {
+		const tab = this.explorer.activeTab();
+		if (tab?.kind === 'text' && isMarkdown(tab.path)) {
+			this.explorer.setFormatted(tab.path, !this.explorer.formatted(tab.path));
+		}
+	}
+
+	/** A file's page starts where it was left; another file's page starts at its top. */
+	private placePage(): void {
+		const tab = this.explorer.activeTab();
+		const path = tab?.kind === 'text' && this.explorer.formatted(tab.path) ? tab.path : null;
+		if (path === this._page) {
+			return;
+		}
+		this._page = path;
+		const doc = this.elementRef?.shadowRoot?.querySelector<HTMLElement>('.doc');
+		if (path && doc) {
+			doc.scrollTop = this._pageTops.get(path) ?? 0;
+		}
+	}
 
 	onCreate(): void {
 		this.explorer.sync();
@@ -393,6 +562,7 @@ export class EditorComponent {
 	}
 
 	onRender(): void {
+		this.placePage();
 		void this.show();
 	}
 
@@ -471,6 +641,7 @@ export class EditorComponent {
 		editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.Minus, () => this._settings.nudgeFont(-1));
 		editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.Digit0, () => this._settings.nudgeFont(0));
 		editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void this.saveShown());
+		editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyV, () => this.togglePage());
 		this._editor = editor;
 		// Find in files starts from what is selected here, when that is part of one line.
 		this._search.selection = () => {
@@ -494,7 +665,8 @@ export class EditorComponent {
 			return;
 		}
 		const tab = this.explorer.activeTab();
-		const path = tab?.kind === 'text' ? tab.path : null;
+		// A Markdown file shown as a page needs no editor, and so no model, until its text is asked for.
+		const path = tab?.kind === 'text' && !this.explorer.formatted(tab.path) ? tab.path : null;
 		if (path === this._shown) {
 			return;
 		}

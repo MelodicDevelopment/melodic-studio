@@ -11,7 +11,10 @@ const IGNORED = ['node_modules', 'dist', 'debug.log'];
 
 const FILES = new Map<string, string>([
 	['.gitignore', 'node_modules/\ndist/\n*.log\n'],
-	['README.md', '# harmony\n\nA small music player.\n\n## Develop\n\n```sh\nnpm install\nnpm run dev\n```\n'],
+	[
+		'README.md',
+		'# harmony\n\n![Harmony](public/cover.png)\n\nA small music player. The keys it listens to are in [the shortcuts](docs/shortcuts.md),\nand the queue lives in `src/player/queue.ts`.\n\n## Develop\n\n```sh\nnpm install\nnpm run dev\n```\n\n## Next\n\n- [x] Repeat modes\n- [ ] Shuffle\n',
+	],
 	['package.json', '{\n\t"name": "harmony",\n\t"version": "1.4.0",\n\t"type": "module",\n\t"scripts": {\n\t\t"dev": "vite",\n\t\t"build": "tsc --noEmit && vite build",\n\t\t"test": "vitest run"\n\t}\n}\n'],
 	['debug.log', 'queue: wrapped at 12\n'],
 	['public/cover.png', BINARY],
@@ -61,6 +64,16 @@ export function demoReadFile(path: string): FileContent {
 		throw { kind: 'error', message: `${path} no longer exists` };
 	}
 	return text === BINARY ? { text: '', binary: true, tooLarge: false, size: 48_211 } : { text, binary: false, tooLarge: false, size: text.length };
+}
+
+/** The demo's one picture: a small cover drawn here, so the formatted view of the README has something to show. */
+const COVER = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120"><rect width="320" height="120" rx="14" fill="#2b2140"/><circle cx="60" cy="60" r="30" fill="#e0489e"/><circle cx="60" cy="60" r="8" fill="#2b2140"/><rect x="112" y="42" width="150" height="12" rx="6" fill="#7c9cff"/><rect x="112" y="66" width="96" height="12" rx="6" fill="#8a7fb0"/></svg>`;
+
+export function demoReadImage(path: string): { mime: string; data: string } {
+	if (FILES.get(path) !== BINARY || !/\.(png|jpe?g|gif|webp|svg)$/i.test(path)) {
+		throw { kind: 'error', message: `${path} is not a picture` };
+	}
+	return { mime: 'image/svg+xml', data: btoa(COVER) };
 }
 
 /** What `git ls-files` would list: everything that is not ignored. */

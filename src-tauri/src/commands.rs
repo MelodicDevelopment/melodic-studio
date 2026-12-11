@@ -604,6 +604,11 @@ pub async fn read_file(state: State<'_, AppState>, id: String, path: String) -> 
 }
 
 #[tauri::command]
+pub async fn read_image(state: State<'_, AppState>, id: String, path: String) -> Result<crate::files::ImageContent> {
+    crate::files::read_image(&repo(&state, &id)?, &path)
+}
+
+#[tauri::command]
 pub async fn write_file(state: State<'_, AppState>, id: String, path: String, text: String, root: String) -> Result<()> {
     let g = repo(&state, &id)?;
     // The editor says which checkout it read the file from. If the active worktree changed

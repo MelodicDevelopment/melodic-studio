@@ -118,6 +118,48 @@ pub fn read_file(git: &Git, rel: &str) -> Result<FileContent> {
     }
 }
 
+/// Pictures larger than this are not shown in a Markdown file's formatted view.
+pub(crate) const MAX_IMAGE_BYTES: u64 = 8_000_000;
+
+/// A picture of the checkout, for the formatted view of a Markdown file: the window's content
+/// policy lets it show pictures only as `data:` addresses, so the bytes go over as base64.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageContent {
+    pub mime: &'static str,
+    pub data: String,
+}
+
+/// The kind of picture a file name says it is; nothing else is read by `read_image`.
+fn image_mime(rel: &str) -> Option<&'static str> {
+    let ext = Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
+pub fn read_image(git: &Git, rel: &str) -> Result<ImageContent> {
+    use base64::Engine;
+    let mime = image_mime(rel).ok_or_else(|| AppError::msg(format!("{rel} is not a picture")))?;
+    let path = resolve(&git.dir, rel)?;
+    let meta = std::fs::metadata(&path)?;
+    if !meta.is_file() {
+        return Err(AppError::msg(format!("{rel} is not a file")));
+    }
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err(AppError::msg(format!("{rel} is too large to show")));
+    }
+    Ok(ImageContent { mime, data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path)?) })
+}
+
 /// Save over an existing file. The editor only ever saves files it opened, so a
 /// path that does not exist any more is an error rather than a new file.
 pub fn write_file(git: &Git, rel: &str, text: &str) -> Result<()> {
@@ -449,6 +491,29 @@ mod tests {
         std::fs::write(&big, vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
         let b = read_file(&g, "big.txt").unwrap();
         assert!(b.too_large && b.text.is_empty());
+
+        let _ = std::fs::remove_dir_all(&g.dir);
+    }
+
+    #[test]
+    fn reads_a_picture_as_base64_and_nothing_else() {
+        let g = scratch("image");
+        std::fs::create_dir_all(g.dir.join("docs")).unwrap();
+        std::fs::write(g.dir.join("docs/Logo.PNG"), [1u8, 2, 3]).unwrap();
+        std::fs::write(g.dir.join("notes.txt"), "secret").unwrap();
+
+        let logo = read_image(&g, "docs/Logo.PNG").unwrap();
+        assert_eq!((logo.mime, logo.data.as_str()), ("image/png", "AQID"));
+        // Only files named as pictures, only inside the repository, and not a folder.
+        assert!(read_image(&g, "notes.txt").is_err());
+        assert!(read_image(&g, "../outside.png").is_err());
+        assert!(read_image(&g, ".git/logo.png").is_err());
+        assert!(read_image(&g, "missing.png").is_err());
+        std::fs::create_dir_all(g.dir.join("folder.png")).unwrap();
+        assert!(read_image(&g, "folder.png").is_err());
+
+        std::fs::write(g.dir.join("big.png"), vec![0u8; MAX_IMAGE_BYTES as usize + 1]).unwrap();
+        assert!(read_image(&g, "big.png").is_err());
 
         let _ = std::fs::remove_dir_all(&g.dir);
     }

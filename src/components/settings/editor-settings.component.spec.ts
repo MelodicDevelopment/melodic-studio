@@ -212,6 +212,7 @@ describe('the switches', () => {
 			['Code lens', true],
 			['Font ligatures', false],
 			['Blinking cursor', true],
+			['Open Markdown files as a formatted page', true],
 			['Format on save', false],
 			['Trim trailing spaces on save', false],
 			['End files with a newline on save', false],

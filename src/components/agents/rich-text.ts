@@ -17,7 +17,11 @@ export type Inline =
 	| { t: 'br' }
 	| { t: 'code'; text: string; ref: Ref | null }
 	| { t: 'strong' | 'em' | 'del'; children: Inline[] }
-	| { t: 'link'; ref: Ref; children: Inline[] };
+	| { t: 'link'; ref: Ref; children: Inline[] }
+	/** A picture, in a document only (`RichOptions.doc`). `src` is as written. */
+	| { t: 'image'; src: string; alt: string };
+
+export type Align = 'left' | 'center' | 'right' | null;
 
 export type Block =
 	| { t: 'p'; inline: Inline[] }
@@ -25,7 +29,7 @@ export type Block =
 	| { t: 'code'; lang: string; text: string }
 	| { t: 'list'; ordered: boolean; start: number; items: Block[][] }
 	| { t: 'quote'; blocks: Block[] }
-	| { t: 'table'; head: Inline[][]; rows: Inline[][][] }
+	| { t: 'table'; head: Inline[][]; rows: Inline[][][]; align?: Align[] }
 	| { t: 'rule' };
 
 export interface RichOptions {
@@ -35,6 +39,20 @@ export interface RichOptions {
 	commits: boolean;
 	/** The checkout the text is about, so absolute paths inside it can be made relative. */
 	root: string | null;
+	/** The text is a Markdown file, not a message (components/editor/markdown-doc.ts). */
+	doc?: DocOptions;
+}
+
+/**
+ * What a Markdown file has that a message does not: lines of a paragraph run on (a break is two
+ * spaces or a backslash at a line's end), pictures, links to places beside the file, links by
+ * reference, `<br>`, the common entities and column alignment in tables.
+ */
+export interface DocOptions {
+	/** Where a `[label](target)` goes. Null keeps the label and drops the link. */
+	link(target: string): Ref | null;
+	/** `[label]: target` lines of the file, by label in lower case. */
+	defs: ReadonlyMap<string, string>;
 }
 
 /** What a click on each kind of link does. */
@@ -210,10 +228,47 @@ export function parseInline(text: string, o: RichOptions): Inline[] {
 				continue;
 			}
 		}
+		if (o.doc && ch === '&') {
+			const entity = /^&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,6});/i.exec(rest);
+			const char = entity ? entityChar(entity[1]) : null;
+			if (entity && char) {
+				buf += char;
+				i += entity[0].length;
+				continue;
+			}
+		}
+		if (o.doc && ch === '!' && text[i + 1] === '[') {
+			const image = IMAGE.exec(rest);
+			const byName = image ? null : /^!\[([^\]\n]*)\]\[([^\]\n]*)\]/.exec(rest);
+			const src = image ? image[2] : byName ? o.doc.defs.get((byName[2] || byName[1]).toLowerCase()) : undefined;
+			const found = image ?? byName;
+			if (found && src) {
+				flush();
+				out.push({ t: 'image', src, alt: found[1] });
+				i += found[0].length;
+				continue;
+			}
+		}
+		if (o.doc && ch === '[') {
+			// A picture that is a link (a badge): `[![alt](picture)](target)`.
+			const badge = /^\[(!\[[^\]\n]*\]\([^)\n]*\))\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/.exec(rest);
+			// A link by reference: `[label][name]`, `[label][]`, or `[label]` alone when the file defines it.
+			const named = badge ? null : /^\[([^\]\n]+)\](?:\[([^\]\n]*)\])?(?![[(])/.exec(rest);
+			const target = badge ? badge[2] : named ? o.doc.defs.get((named[2] || named[1]).toLowerCase()) : undefined;
+			const found = badge ?? named;
+			if (found && target) {
+				const ref = o.doc.link(target);
+				const label = parseInline(found[1], { ...o, files: false, commits: false });
+				flush();
+				out.push(...(ref ? [{ t: 'link', ref, children: label } as Inline] : label));
+				i += found[0].length;
+				continue;
+			}
+		}
 		if (ch === '[') {
 			const link = /^\[([^\]\n]+)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/.exec(rest);
 			if (link) {
-				const ref = urlRef(link[2]) ?? (o.files ? fileRef(decode(link[2]), true, o.root) : null);
+				const ref = o.doc ? o.doc.link(link[2]) : (urlRef(link[2]) ?? (o.files ? fileRef(decode(link[2]), true, o.root) : null));
 				flush();
 				// The label is the model's; where it goes is decided here. A target that is neither a web address nor a file is dropped.
 				const label = parseInline(link[1], { ...o, files: false, commits: false });
@@ -223,6 +278,15 @@ export function parseInline(text: string, o: RichOptions): Inline[] {
 					out.push(...label);
 				}
 				i += link[0].length;
+				continue;
+			}
+		}
+		if (o.doc && ch === '<') {
+			const br = /^<br\s*\/?>/i.exec(rest);
+			if (br) {
+				flush();
+				out.push({ t: 'br' });
+				i += br[0].length;
 				continue;
 			}
 		}
@@ -242,6 +306,19 @@ export function parseInline(text: string, o: RichOptions): Inline[] {
 	return out;
 }
 
+const IMAGE = /^!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/;
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', copy: '©', reg: '®', trade: '™', mdash: '—', ndash: '–', hellip: '…', larr: '←', rarr: '→', times: '×', middot: '·' };
+
+/** The character `&name;` or `&#number;` stands for, as text; null for a name not known here. */
+function entityChar(name: string): string | null {
+	if (name[0] !== '#') {
+		return ENTITIES[name.toLowerCase()] ?? null;
+	}
+	const code = /^#x/i.test(name) ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+	return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : null;
+}
+
 function decode(target: string): string {
 	try {
 		return decodeURIComponent(target);
@@ -252,7 +329,7 @@ function decode(target: string): string {
 
 // ---- blocks -----------------------------------------------------------------
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
+export const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
@@ -310,7 +387,14 @@ function cells(row: string): string[] {
 	return out;
 }
 
-function startsBlock(lines: string[], i: number): boolean {
+/** `:--`, `:-:` and `--:` under a table's heading say how its column is lined up. */
+function alignOf(mark: string): Align {
+	const left = mark.startsWith(':');
+	const right = mark.endsWith(':');
+	return left && right ? 'center' : right ? 'right' : left ? 'left' : null;
+}
+
+export function startsBlock(lines: string[], i: number): boolean {
 	const line = lines[i];
 	return FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line) || (line.includes('|') && TABLE_RULE.test(lines[i + 1] ?? '') && (lines[i + 1] ?? '').includes('-'));
 }
@@ -360,13 +444,14 @@ export function parseBlocks(lines: string[], o: RichOptions): Block[] {
 		if (line.includes('|') && TABLE_RULE.test(lines[i + 1] ?? '') && lines[i + 1].includes('-')) {
 			const head = cells(line).map((c) => parseInline(c, o));
 			const rows: Inline[][][] = [];
+			const marks = cells(lines[i + 1]);
 			i += 2;
 			while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
 				const row = cells(lines[i++]).map((c) => parseInline(c, o));
 				// Short rows are padded and long ones cut, so the columns stay lined up.
 				rows.push(head.map((_, n) => row[n] ?? []));
 			}
-			out.push({ t: 'table', head, rows });
+			out.push(o.doc ? { t: 'table', head, rows, align: head.map((_, n) => alignOf(marks[n] ?? '')) } : { t: 'table', head, rows });
 			continue;
 		}
 		const first = ITEM.exec(line);
@@ -415,12 +500,15 @@ export function parseBlocks(lines: string[], o: RichOptions): Block[] {
 			out.push({ t: 'list', ordered, start: ordered ? Number(/\d+/.exec(first[2])![0]) : 1, items });
 			continue;
 		}
-		const text = [line.trim()];
+		const text = [line];
 		i++;
 		while (i < lines.length && lines[i].trim() && !startsBlock(lines, i)) {
-			text.push(lines[i++].trim());
+			text.push(lines[i++]);
 		}
-		out.push({ t: 'p', inline: parseInline(text.join('\n'), o) });
+		// A message keeps its line breaks. A file's lines are wrapped where its writer's editor wrapped them:
+		// they run on, and a break is one that was asked for (two spaces or a backslash at the line's end).
+		const joined = o.doc ? text.map((l, n) => (n === text.length - 1 ? l.trim() : / {2,}$|\\$/.test(l) ? `${l.trim().replace(/\\$/, '')}\n` : `${l.trim()} `)).join('') : text.map((l) => l.trim()).join('\n');
+		out.push({ t: 'p', inline: parseInline(joined, o) });
 	}
 	return out;
 }
@@ -484,6 +572,8 @@ function inline(nodes: Inline[], on: RefHandler): unknown[] {
 				return html`<em>${inline(n.children, on)}</em>`;
 			case 'del':
 				return html`<del>${inline(n.children, on)}</del>`;
+			case 'image':
+				return n.alt; // only a document has pictures
 			default:
 				return anchor(n.ref, on, html`<span>${inline(n.children, on)}</span>`);
 		}

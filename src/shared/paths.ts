@@ -33,6 +33,11 @@ export function dirName(path: string): string {
 	return i < 0 ? '' : path.slice(0, i + 1);
 }
 
+/** Whether a file is Markdown by its name: the files the editor can show as a formatted page. */
+export function isMarkdown(path: string): boolean {
+	return /\.(md|markdown|mdown|mkd)$/i.test(path);
+}
+
 /** An absolute path with `/` separators and no trailing one. */
 function normal(path: string): string {
 	const slashed = isWindowsPath(path) ? path.replace(/\\/g, '/') : path;

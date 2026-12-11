@@ -9,7 +9,7 @@ import { signal, computed } from '@melodicdev/core/signals';
 import { BackendService, type FileContent, type OnConflict, type Placed, type TreeEntry } from './backend.service';
 import { RepoStore } from './repo.store';
 import { loadMonaco } from '../shared/monaco';
-import { joinPath } from '../shared/paths';
+import { isMarkdown, joinPath } from '../shared/paths';
 import { EditorSettingsStore } from './editor-settings.store';
 import { FileIndexStore } from './file-index.store';
 import { editorConfigFor, parseEditorConfig, type EditorConfig, type ParsedEditorConfig } from '../shared/editorconfig';
@@ -70,6 +70,10 @@ export class ExplorerStore {
 	readonly selected = signal<ReadonlySet<string>>(new Set());
 
 	readonly activeTab = computed<OpenFile | null>(() => this.tabs().find((t) => t.path === this.active()) ?? null);
+	/** Goes up whenever the text of an open file changes, typed or read again from disk: what draws a file's text itself reads it. */
+	readonly edited = signal(0);
+	/** Markdown files the user switched between page and source, by buffer key; the others follow Settings. */
+	private readonly _pages = signal<ReadonlyMap<string, boolean>>(new Map());
 
 	/** The checkout on screen: the active worktree's folder, or the repository's own. Keys all state. */
 	private _repoId: string | null = null;
@@ -261,6 +265,8 @@ export class ExplorerStore {
 			return false;
 		}
 		this.open(path, true);
+		// A line is a place in the text, not on the page.
+		this.setFormatted(path, false);
 		const monaco = await loadMonaco();
 		// The same address `model()` gives the file.
 		const wanted = monaco.Uri.file(joinPath(id, path)).toString();
@@ -281,6 +287,42 @@ export class ExplorerStore {
 				}
 			}, 50);
 		});
+	}
+
+	// ---- Markdown as a page ------------------------------------------------
+
+	/** Whether a file is shown as a formatted page instead of its text: Markdown only, as Settings says unless switched by hand. */
+	formatted(path: string): boolean {
+		return isMarkdown(path) && (this._pages().get(this.key(path)) ?? this.settings.settings().markdownPage);
+	}
+
+	setFormatted(path: string, page: boolean): void {
+		if (isMarkdown(path) && this.formatted(path) !== page) {
+			this._pages.set(new Map(this._pages()).set(this.key(path), page));
+		}
+	}
+
+	/** An open file's text as it stands, unsaved edits included; null when it is not open as text. */
+	text(path: string): string | null {
+		const buf = this.buffer(path);
+		return buf ? (buf.model ? buf.model.getValue() : (buf.pending ?? buf.disk)) : null;
+	}
+
+	/** A picture of the checkout on screen as a `data:` address (all the content policy lets a page show), or null. */
+	async picture(path: string): Promise<string | null> {
+		try {
+			const image = await this.backend.readImage(this._callId, path);
+			return `data:${image.mime};base64,${image.data}`;
+		} catch {
+			return null; // gone, not a picture, too large, or outside the checkout
+		}
+	}
+
+	/** Open a folder in the tree and select it. */
+	showFolder(dir: string): void {
+		this.expand(dir);
+		this.select([dir]);
+		void this.rescan();
 	}
 
 	/** Load a file from disk into its tab. With `quietly`, a file that is gone just closes. */
@@ -322,6 +364,7 @@ export class ExplorerStore {
 	/** Put new text from disk into a buffer without it counting as an edit. */
 	private replace(buf: Buffer, text: string): void {
 		buf.disk = text;
+		this.edited.set(this.edited() + 1);
 		if (buf.model) {
 			buf.quiet = true;
 			buf.model.setValue(text);
@@ -380,6 +423,7 @@ export class ExplorerStore {
 				buf.savedVersion = buf.pending !== undefined && buf.pending !== buf.disk ? -1 : model.getAlternativeVersionId();
 				buf.pending = undefined;
 				model.onDidChangeContent(() => {
+					this.edited.set(this.edited() + 1);
 					if (!buf.quiet && id === this._repoId) {
 						this.setDirty(path, model.getAlternativeVersionId() !== buf.savedVersion);
 						this.scheduleAutoSave(path);

@@ -38,6 +38,8 @@ export interface EditorSettings {
 	formatOnSave: boolean;
 	/** Follow the repository's `.editorconfig`, which wins over the settings above for its files. */
 	editorconfig: boolean;
+	/** A Markdown file opens as a formatted page to read; its text is one click away. */
+	markdownPage: boolean;
 }
 
 export const EDITOR_DEFAULTS: EditorSettings = {
@@ -62,6 +64,7 @@ export const EDITOR_DEFAULTS: EditorSettings = {
 	finalNewline: false,
 	formatOnSave: false,
 	editorconfig: true,
+	markdownPage: true,
 };
 
 export const FONT_SIZES = { min: 8, max: 32 };

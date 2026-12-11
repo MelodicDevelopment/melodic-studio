@@ -61,6 +61,7 @@ const ZOOM_LABELS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2].map(
 				${toggle('codeLens', 'Code lens', 'A line above a type or function saying how often it is used, such as "3 references"; click it to see them')}
 				${toggle('ligatures', 'Font ligatures', 'For fonts that have them (Fira Code, JetBrains Mono)')}
 				${toggle('cursorBlink', 'Blinking cursor')}
+				${toggle('markdownPage', 'Open Markdown files as a formatted page', `Headings, lists, tables and pictures as they read, not as they are typed. Source shows the text; ${mod}⇧V switches`)}
 			</div>
 			<ml-input label="Rulers" placeholder="80, 120" hint="Columns to draw a guide at. An .editorconfig max_line_length adds one." .value=${s.rulers} @ml:input=${(e: CustomEvent) => store.set('rulers', e.detail.value)}></ml-input>
 			<h4>Saving</h4>

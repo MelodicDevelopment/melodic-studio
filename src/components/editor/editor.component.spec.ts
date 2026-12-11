@@ -357,3 +357,101 @@ describe('what is open belongs to the checkout', () => {
 		expect(names()).toEqual(['queue.ts']);
 	});
 });
+
+describe('a Markdown file', () => {
+	const page = (): HTMLElement | null => find(el, '.body .doc');
+	const views = (): HTMLButtonElement[] => all<HTMLButtonElement>(el, '.filehead .views button');
+	const shownAs = (): string => views().find((b) => b.classList.contains('on'))?.textContent?.trim() ?? '';
+
+	test('opens as a page to read, without waiting for the editor', async () => {
+		await open('README.md');
+		expect(words(find(page()!, 'h1')!)).toBe('harmony');
+		expect(all(page()!, 'h2').map((h) => words(h))).toEqual(['Develop', 'Next']);
+		expect(shownAs()).toBe('Preview');
+		expect(find(el, '.body .state')).toBeNull();
+		expect(find(el, '.host')!.classList.contains('off')).toBe(true);
+	});
+
+	test('Source shows its text, Preview the page again', async () => {
+		await open('README.md');
+		await click(views()[1]);
+		expect(page()).toBeNull();
+		expect(shownAs()).toBe('Source');
+		expect(explorer.formatted('README.md')).toBe(false);
+		await click(views()[0]);
+		expect(page()).not.toBeNull();
+	});
+
+	test('the keys switch from the page to the text', async () => {
+		await open('README.md');
+		page()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', metaKey: true, shiftKey: true, bubbles: true }));
+		await settle();
+		expect(page()).toBeNull();
+	});
+
+	test('with the setting off it opens as text, one click from the page', async () => {
+		w.get((await import('../../services/editor-settings.store')).EditorSettingsStore).set('markdownPage', false);
+		await open('docs/shortcuts.md');
+		expect(page()).toBeNull();
+		expect(shownAs()).toBe('Source');
+		await click(views()[0]);
+		expect(words(find(page()!, 'h1')!)).toBe('Keyboard shortcuts');
+	});
+
+	test('a line asked for is shown in the text, not on the page', async () => {
+		await open('README.md');
+		void explorer.openAt('README.md', 3);
+		await settle();
+		expect(page()).toBeNull();
+		expect(shownAs()).toBe('Source');
+	});
+
+	test('any other file has no switch and no page', async () => {
+		await open('src/main.ts');
+		expect(views()).toEqual([]);
+		expect(page()).toBeNull();
+	});
+
+	test('its picture is read from the checkout and shown', async () => {
+		await open('README.md');
+		expect(w.sent('read_image').map((c) => c.args)).toEqual([{ id: HARMONY, path: 'public/cover.png' }]);
+		const img = find<HTMLImageElement>(page()!, 'img')!;
+		expect(img.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/);
+		expect(img.alt).toBe('Harmony');
+	});
+
+	test('a picture that cannot be read is named instead', async () => {
+		w.on('read_image', () => {
+			throw appError('error', 'public/cover.png is too large to show');
+		});
+		await open('README.md');
+		expect(find(page()!, 'img')).toBeNull();
+		expect(words(find(page()!, '.pic.gone')!)).toBe('Harmony');
+		expect(w.toasts).toEqual([]);
+	});
+
+	test('a link to another file opens it, and a file named in the text is a link too', async () => {
+		await open('README.md', true);
+		const links = all(page()!, 'a.ref');
+		expect(links.map((a) => words(a))).toEqual(['the shortcuts', 'src/player/queue.ts']);
+		await click(links[0]);
+		expect(explorer.active()).toBe('docs/shortcuts.md');
+		expect(words(find(page()!, 'h1')!)).toBe('Keyboard shortcuts');
+		expect(all(page()!, 'td').map((d) => words(d))).toEqual(['Space', 'Play / pause', 'R', 'Cycle repeat mode']);
+	});
+
+	test('a web address goes to the browser', async () => {
+		w.on('read_file', () => ({ text: '[Melodic](https://melodic.dev)\n', binary: false, tooLarge: false, size: 30 }));
+		await open('docs/shortcuts.md');
+		await click(find(page()!, 'a.ref'));
+		expect(w.sent('plugin:opener|open_url').map((c) => c.args)).toEqual([{ url: 'https://melodic.dev' }]);
+	});
+
+	test('the page follows the file when it changes on disk', async () => {
+		await open('docs/shortcuts.md');
+		w.on('read_file', () => ({ text: '# Changed outside\n', binary: false, tooLarge: false, size: 18 }));
+		await explorer.rescan();
+		await settle();
+		expect(words(find(page()!, 'h1')!)).toBe('Changed outside');
+	});
+});
