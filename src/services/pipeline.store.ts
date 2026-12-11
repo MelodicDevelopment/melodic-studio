@@ -61,6 +61,12 @@ export class PipelineStore {
 	private readonly _discarding = new Set<string>();
 	/** Tasks being shipped right now: a second click, or the rules and a click together, do it once. */
 	private readonly _shipping = new Set<string>();
+	/**
+	 * A message the user typed while the task waited (or after it shipped), by session: the pipeline as it stood
+	 * before the turn that answers it. A turn that changed nothing in the worktree was a question, and the
+	 * pipeline goes back to this instead of committing, reviewing and testing work that is the same.
+	 */
+	private readonly _asked = new Map<string, Pipeline>();
 
 	/**
 	 * Each task's worktree as it was when last looked at (`look`): its commit and how many uncommitted changes.
@@ -177,12 +183,17 @@ export class PipelineStore {
 	}
 
 	/** A Claude turn for one of its steps. `mark` is the session's cost before it, to tell this step's share. */
-	private async turn(id: string, step: ClaudeStep, prompt: string, shown: string, extra: { mode?: 'acceptEdits' | 'default'; tools?: string[]; builtin?: string[]; images?: Attachment[] } = {}): Promise<void> {
+	private async turn(id: string, step: ClaudeStep, prompt: string, shown: string, extra: { mode?: 'acceptEdits' | 'default'; tools?: string[]; builtin?: string[]; images?: Attachment[]; asked?: Pipeline } = {}): Promise<void> {
 		const s = this.session(id);
 		if (!s?.pipeline) {
 			return;
 		}
-		this.patch(id, (p, x) => withStep({ ...p, step, waiting: false, note: null, reason: null, mark: x.cost }, step, { state: 'run', summary: step === 'plan' ? 'Reading the code to write a plan.' : step === 'code' ? 'Writing the code in its worktree.' : `Fixing what round ${p.fixes} found.`, lines: [] }));
+		if (extra.asked) {
+			this._asked.set(id, extra.asked);
+		} else {
+			this._asked.delete(id);
+		}
+		this.patch(id, (p, x) => withStep({ ...p, step, waiting: false, note: null, reason: null, mark: x.cost }, step, { state: 'run', summary: extra.asked ? 'Working on your message.' : step === 'plan' ? 'Reading the code to write a plan.' : step === 'code' ? 'Writing the code in its worktree.' : `Fixing what round ${p.fixes} found.`, lines: [] }));
 		await this.agents.send(id, prompt, { shown, raw: true, images: extra.images, turn: { mode: extra.mode ?? s.mode, tools: extra.tools, builtin: extra.builtin, model: modelFor(s.pipeline, step) } });
 	}
 
@@ -235,6 +246,14 @@ export class PipelineStore {
 		const step: StepName = p.step === 'done' ? 'ship' : p.step;
 		const share = Math.max(0, s.cost - (p.mark ?? s.cost));
 		this.patch(id, (x) => withStep({ ...x, mark: undefined }, step, { cost: x.steps[step].cost + share }));
+		const asked = this._asked.get(id);
+		this._asked.delete(id);
+		if (asked && step !== 'plan' && (await this.untouched(s, asked))) {
+			// A question, answered: nothing to commit or check, so it stands where it stood, with what the answer cost.
+			this.patch(id, (x) => withStep({ ...asked, models: x.models }, step, { cost: asked.steps[step].cost + share }));
+			void this.look(id, true);
+			return;
+		}
 		if (stopped) {
 			this.wait(id, 'Stopped by you. Its branch keeps everything committed so far.', step);
 			return;
@@ -258,6 +277,20 @@ export class PipelineStore {
 		}
 		// Code, a fix, or a message the user sent along the way: the work is committed and checked again.
 		await this.afterWork(id, step === 'fix' ? 'fix' : 'code');
+	}
+
+	/**
+	 * Is the worktree still what the last checks saw: the commit they looked at, with nothing uncommitted? Then
+	 * the turn that just ended changed no file git tracks or would track. Anything unknown (no checks yet, a
+	 * worktree that cannot be listed) answers false, and the work is committed and checked as before.
+	 */
+	private async untouched(s: AgentSession, asked: Pipeline): Promise<boolean> {
+		const head = asked.checked?.head;
+		if (!head || !s.isolated) {
+			return false;
+		}
+		const tree = await this.backend.worktrees(s.repoId).then((all) => all.find((w) => !w.isMain && samePath(w.path, s.cwd)) ?? null, () => null);
+		return !!tree && tree.changes === 0 && tree.head === head;
 	}
 
 	/** The text of the last reply, without its brief. */
@@ -715,14 +748,18 @@ export class PipelineStore {
 		this.agents.patchPipeline(id, (p) => ({ ...p, models: { ...p.models, [step]: model } }), false);
 	}
 
-	/** Something the user typed in the session's box. While the plan waits it changes the plan; otherwise it is work, checked like any other. */
+	/**
+	 * Something the user typed in the session's box. While the plan waits it changes the plan. Otherwise Claude
+	 * answers it, and what it did decides the rest (`turnEnded`): a changed worktree is more work, committed and
+	 * checked like any other; an untouched one was a question, and the task goes back to where it waited.
+	 */
 	async message(id: string, text: string, images: Attachment[] = []): Promise<void> {
 		const p = this.session(id)?.pipeline;
 		if (p?.step === 'plan') {
 			return this.revisePlan(id, text);
 		}
 		const step: ClaudeStep = p && p.fixes ? 'fix' : 'code';
-		await this.turn(id, step, text, text, { images });
+		await this.turn(id, step, text, text, { images, asked: p && (p.waiting || p.step === 'done') ? p : undefined });
 	}
 }
 

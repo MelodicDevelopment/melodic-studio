@@ -1062,6 +1062,125 @@ describe('a message typed along the way', () => {
 	});
 });
 
+describe('a question typed while it waits', () => {
+	/** The worktree as git would list it: at the commit the checks saw, with this many uncommitted changes. */
+	function tree(id: string, changes = 0, head = 'abc1234def5678'): void {
+		const cwd = session(id).cwd;
+		w.on('worktree_list', () => [{ path: cwd, branch: BRANCH, head, isMain: false, active: false, changes, landed: false }]);
+	}
+
+	test('at Ship, a turn that changed nothing is not committed, reviewed or tested again: it waits at Ship as it did', async () => {
+		const id = await shipping();
+		const before = pipe(id);
+		tree(id);
+		await pipes.message(id, 'Why did you leave shuffle alone?');
+		await tick();
+		expect(prompt(turns().at(-1))).toBe('Why did you leave shuffle alone?');
+		expect(pipe(id).waiting).toBe(false);
+		expect(pipe(id).steps.code.summary).toBe('Working on your message.');
+		await endTurn(id, { did: 'Explained why shuffle was left alone.', total: 5 });
+		await tick(8);
+		expect(w.sent('pipeline_commit').length).toBe(1);
+		expect(asks().length).toBe(READERS);
+		expect(w.sent('pipeline_test_run').length).toBe(1);
+		const p = pipe(id);
+		expect(p.step).toBe('ship');
+		expect(p.waiting).toBe(true);
+		expect(p.reason).toBe('ship');
+		expect(p.note).toBe(before.note);
+		expect(p.steps.ship.state).toBe('you');
+		expect(p.steps.code.state).toBe('done');
+		expect(p.steps.code.summary).toBe(before.steps.code.summary);
+		expect(p.rounds).toEqual(before.rounds);
+		expect(p.checked).toEqual(before.checked);
+		// What the answer cost is still counted, on the step the turn ran as.
+		expect(p.steps.code.cost).toBeGreaterThan(before.steps.code.cost);
+	});
+
+	test('a turn that changed a file is more work, checked like any other', async () => {
+		const id = await shipping();
+		tree(id, 1);
+		await pipes.message(id, 'Can you rename the helper?');
+		await tick();
+		await endTurn(id, { did: 'Renamed the helper.' });
+		expect(w.sent('pipeline_commit').length).toBe(2);
+		expect(asks().length).toBe(READERS * 2);
+	});
+
+	test('so is one that left the branch at another commit', async () => {
+		const id = await shipping();
+		tree(id, 0, 'f'.repeat(40));
+		await pipes.message(id, 'What does this do?');
+		await tick();
+		await endTurn(id);
+		expect(w.sent('pipeline_commit').length).toBe(2);
+	});
+
+	test('a worktree that cannot be listed counts as changed', async () => {
+		const id = await shipping();
+		w.on('worktree_list', () => { throw appError('git', 'not a git repository'); });
+		await pipes.message(id, 'What does this do?');
+		await tick();
+		await endTurn(id);
+		expect(w.sent('pipeline_commit').length).toBe(2);
+	});
+
+	test('a question stopped half way goes back to Ship too', async () => {
+		const id = await shipping();
+		tree(id);
+		await pipes.message(id, 'Why did you leave shuffle alone?');
+		await tick();
+		await pipes.stop(id);
+		await gone(id);
+		await tick(8);
+		expect(pipe(id).step).toBe('ship');
+		expect(pipe(id).reason).toBe('ship');
+		expect(w.sent('pipeline_commit').length).toBe(1);
+	});
+
+	test('at the fix limit it waits there again, with the same buttons', async () => {
+		const id = await reviewing();
+		for (let i = 0; i < 3; i++) {
+			await answerReview([BUG]);
+			await endTurn(id, { did: `Fix ${i + 1}.` });
+		}
+		await answerReview([BUG]);
+		expect(pipe(id).reason).toBe('limit');
+		const before = pipe(id);
+		const commits = w.sent('pipeline_commit').length;
+		tree(id);
+		await pipes.message(id, 'Which finding is left?');
+		await tick();
+		await endTurn(id, { did: 'Named the finding that is left.' });
+		await tick(8);
+		expect(w.sent('pipeline_commit').length).toBe(commits);
+		expect(pipe(id).step).toBe('fix');
+		expect(pipe(id).reason).toBe('limit');
+		expect(pipe(id).note).toBe(before.note);
+		expect(pipe(id).fixes).toBe(before.fixes);
+		expect(pipe(id).steps.fix.summary).toBe(before.steps.fix.summary);
+	});
+
+	test('the next turn of the pipeline itself is never taken for a question', async () => {
+		const id = await reviewing();
+		for (let i = 0; i < 3; i++) {
+			await answerReview([BUG]);
+			await endTurn(id, { did: `Fix ${i + 1}.` });
+		}
+		await answerReview([BUG]);
+		tree(id);
+		await pipes.message(id, 'Which finding is left?');
+		await tick();
+		await endTurn(id);
+		await tick(8);
+		const commits = w.sent('pipeline_commit').length;
+		await pipes.oneMoreRound(id);
+		await tick();
+		await endTurn(id, { did: 'Fix 4.' });
+		expect(w.sent('pipeline_commit').length).toBe(commits + 1);
+	});
+});
+
 describe('cleaning up', () => {
 	const CLEANED = { removedTree: true, deletedBranch: true, deletedRemote: [`origin/${BRANCH}`], problems: [] as string[] };
 
@@ -1673,7 +1792,9 @@ describe('shipping by the repository\'s rule set', () => {
 		await pipes.ship(id);
 		await pipes.message(id, 'The reviewer wants the helper renamed');
 		await tick();
+		still(id, { changes: 1 }); // the turn changed a file, which is what makes it work and not a question
 		await endTurn(id, { did: 'Renamed the helper.' });
+		still(id);
 		await answerReview([]);
 		await tick(8);
 		expect(pipe(id).reason).toBe('ship');
@@ -1738,7 +1859,9 @@ describe('shipping by the repository\'s rule set', () => {
 		await pipes.ship(id);
 		await pipes.message(id, 'The reviewer wants the helper renamed');
 		await tick();
+		still(id, { changes: 1 }); // the turn changed a file, which is what makes it work and not a question
 		await endTurn(id, { did: 'Renamed the helper.' });
+		still(id);
 		await answerReview([]);
 		await tick(8);
 		expect(pipe(id).reason).toBe('ship');
@@ -1773,6 +1896,23 @@ describe('shipping by the repository\'s rule set', () => {
 		expect(pipe(id).waiting).toBe(false);
 		expect(session(id).review).toBeFalsy();
 		expect(w.sent('pipeline_clean').length).toBe(1);
+	});
+
+	test('a question to a task that has its pull request changes nothing: no commit, no checks, still done', async () => {
+		const id = await round({ when: 'ask' });
+		await pipes.ship(id);
+		const before = pipe(id);
+		const commits = w.sent('pipeline_commit').length;
+		const reviews = asks().length;
+		await pipes.message(id, 'What did the reviewer mean by the second comment?');
+		await tick();
+		await endTurn(id, { did: 'Explained the comment.' });
+		await tick(8);
+		expect(w.sent('pipeline_commit').length).toBe(commits);
+		expect(asks().length).toBe(reviews);
+		expect(pipe(id).step).toBe(before.step);
+		expect(pipe(id).pr).toEqual(before.pr);
+		expect(pipe(id).steps.ship.summary).toBe(before.steps.ship.summary);
 	});
 
 	test('a merged pull request does not take work committed after it', async () => {

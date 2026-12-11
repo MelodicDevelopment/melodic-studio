@@ -1739,6 +1739,16 @@ class DemoBackend {
 					return;
 				}
 				say({ type: 'system', subtype: 'init', session_id: 'demo-session' }, 200);
+				if (args.resume && /\?\s*$/.test(String(args.prompt))) {
+					// A question to a task that has worked already: it reads and answers, and changes nothing.
+					say({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'src/player/queue.ts' } }] } }, 700);
+					say({ type: 'assistant', message: { content: [{ type: 'text', text: 'It wraps in `next()` in `src/player/queue.ts`: at the end of the list it goes back to the first track when repeat is on, and returns `null` otherwise.\n\n```brief\ntitle: Queue wraps on repeat\ndid: Answered your question; nothing was changed.\nneeds: nothing\n```' }] } }, 1800);
+					say({ type: 'result', subtype: 'success', is_error: false, session_id: 'demo-session', total_cost_usd: 0.01 }, 1900);
+					this.emit('agent-done', { key, ok: true, error: '' }, 1950);
+					return;
+				}
+				// It edits a file: in a worktree of its own that is an uncommitted change until somebody commits it.
+				this.worktreeList = this.worktreeList.map((w) => (!w.isMain && w.path === args.cwd ? { ...w, changes: w.changes + 1 } : w));
 				say({ type: 'assistant', message: { content: [{ type: 'text', text: 'I will look at how the queue advances, then make the change.' }] } }, 700);
 				say({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'src/player/queue.ts' } }] } }, 1300);
 				say({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'src/player/queue.ts' } }] } }, 2100);
