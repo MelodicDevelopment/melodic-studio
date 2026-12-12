@@ -11,6 +11,7 @@ import CssWorker from 'monaco-editor/language/css/css.worker.js?worker';
 import HtmlWorker from 'monaco-editor/language/html/html.worker.js?worker';
 import TsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker';
 import { getResolvedTheme } from '@melodicdev/components/theme';
+import { monacoThemeSet } from './monaco-theme';
 
 export type MonacoApi = typeof Monaco;
 
@@ -21,6 +22,15 @@ let _loading: Promise<MonacoApi> | null = null;
 /** The <style>/<link> nodes Monaco put in <head>; shadow roots need their own copies. */
 const _styles: Element[] = [];
 const _roots = new Set<ShadowRoot>();
+/**
+ * Monaco's token colours (`.monaco-colors`) are not copied into a shadow root: Monaco puts a sheet of its own
+ * into every editor's element there and keeps it up to date, and a copy made here would stay as it was and,
+ * coming later in the root, win over it after a change of theme. The one in <head> appears with the first
+ * `colorize` (the code blocks of a Markdown page).
+ */
+function copied(node: Element): boolean {
+	return node.matches(STYLE_NODES) && !node.classList.contains('monaco-colors');
+}
 
 function createWorker(label: string): Worker {
 	switch (label) {
@@ -51,11 +61,11 @@ async function load(): Promise<MonacoApi> {
 
 	const before = new Set(document.head.querySelectorAll(STYLE_NODES));
 	const monaco = await import('monaco-editor');
-	_styles.push(...[...document.head.querySelectorAll(STYLE_NODES)].filter((n) => !before.has(n)));
+	_styles.push(...[...document.head.querySelectorAll(STYLE_NODES)].filter((n) => !before.has(n) && copied(n)));
 	// Anything Monaco adds later (or Vite re-injects in dev) follows into the open editors.
 	new MutationObserver((records) => {
 		for (const node of records.flatMap((r) => [...r.addedNodes])) {
-			if (node instanceof Element && node.matches(STYLE_NODES)) {
+			if (node instanceof Element && copied(node)) {
 				_styles.push(node);
 				_roots.forEach((root) => root.appendChild(node.cloneNode(true)));
 			}
@@ -353,4 +363,5 @@ function applyMonacoTheme(monaco: MonacoApi): void {
 	const rules = Object.entries(MEANING).map(([kind, [onDark, onLight]]) => ({ token: semanticName(kind), foreground: dark ? onDark : onLight }));
 	monaco.editor.defineTheme(THEME, { base: dark ? 'vs-dark' : 'vs', inherit: true, rules, colors });
 	monaco.editor.setTheme(THEME);
+	monacoThemeSet();
 }

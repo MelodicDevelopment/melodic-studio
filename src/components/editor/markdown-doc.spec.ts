@@ -3,17 +3,20 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import { render } from '@melodicdev/core/template';
 import type { Ref } from '../agents/rich-text';
 import { docView, linkFrom, Locator, parseDoc, pathFrom, prepare, slugOf, taskOf, type DocHooks } from './markdown-doc';
+import type { Coloured } from './code-colours';
 
 const FILES = ['README.md', 'docs/guide.md', 'docs/release.md', 'docs/img/shot.png', 'src/shared/pipeline.ts', 'src/a/index.ts', 'src/b/index.ts'];
 
 let followed: Ref[];
 let asked: string[];
 let pictures: Record<string, string | null>;
+let colours: Record<string, Coloured>;
 
 beforeEach(() => {
 	followed = [];
 	asked = [];
 	pictures = {};
+	colours = {};
 	document.body.replaceChildren();
 });
 
@@ -27,6 +30,7 @@ function show(text: string, dir = ''): HTMLElement {
 			asked.push(path);
 			return pictures[path];
 		},
+		code: (lang, text) => colours[`${lang}\n${text}`] ?? null,
 	};
 	const box = document.createElement('div');
 	document.body.append(box);
@@ -176,6 +180,40 @@ describe('the page', () => {
 		const box = show('```sh\nnpm install\n  npm run dev\n```\n');
 		expect(box.querySelector('pre code')!.textContent).toBe('npm install\n  npm run dev');
 		expect(words(box.querySelector('pre .lang'))).toBe('sh');
+	});
+
+	test('code is coloured in runs once its colours are known, and reads the same either way', () => {
+		const text = 'const a = 1;\n\n\treturn a;';
+		const plain = show(`\`\`\`ts\n${text}\n\`\`\`\n`);
+		expect(plain.querySelector('pre code span')).toBeNull();
+		colours[`ts\n${text}`] = [
+			[
+				{ text: 'const', cls: 'mtk6' },
+				{ text: ' a = ', cls: '' },
+				{ text: '1', cls: 'mtk7' },
+				{ text: ';', cls: 'mtk1' },
+			],
+			[],
+			[
+				{ text: '\t', cls: '' },
+				{ text: 'return', cls: 'mtk6 mtki' },
+				{ text: ' a;', cls: 'mtk1' },
+			],
+		];
+		const box = show(`\`\`\`ts\n${text}\n\`\`\`\n`);
+		expect(box.querySelector('pre code')!.textContent).toBe(text);
+		expect([...box.querySelectorAll('pre code span')].map((s) => [s.className, s.textContent])).toEqual([
+			['mtk6', 'const'],
+			['mtk7', '1'],
+			['mtk1', ';'],
+			['mtk6 mtki', 'return'],
+			['mtk1', ' a;'],
+		]);
+	});
+
+	test('a block that names no language is not asked about', () => {
+		colours['\nplain'] = [[{ text: 'plain', cls: 'mtk6' }]];
+		expect(show('```\nplain\n```\n').querySelector('pre code span')).toBeNull();
 	});
 
 	test('tags and scripts in the file are shown as the text they are', () => {

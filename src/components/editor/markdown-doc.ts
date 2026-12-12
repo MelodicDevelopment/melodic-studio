@@ -7,6 +7,7 @@
  */
 import { html } from '@melodicdev/core/template';
 import { FENCE, parseBlocks, startsBlock, type Align, type Block, type Inline, type Ref } from '../agents/rich-text';
+import type { Coloured } from './code-colours';
 
 export interface Doc {
 	blocks: Block[];
@@ -22,6 +23,8 @@ export interface DocHooks {
 	locate(path: string): string | null;
 	/** A picture of the checkout as an address the page may show. Null: it cannot be shown. Undefined: it is being read. */
 	picture(path: string): string | null | undefined;
+	/** A code block's lines as coloured runs (code-colours.ts), or null to show it as it was written. */
+	code(lang: string, text: string): Coloured | null;
 }
 
 // ---- where a target leads -----------------------------------------------------
@@ -357,8 +360,12 @@ function block(b: Block, c: Context): unknown {
 			c.slugs.set(slug, seen + 1);
 			return heading(b.level, seen ? `${slug}-${seen}` : slug, inline(b.inline, c));
 		}
-		case 'code':
-			return html`<pre>${b.lang ? html`<span class="lang">${b.lang}</span>` : ''}<code>${b.text}</code></pre>`;
+		case 'code': {
+			const lines = b.lang ? c.hooks.code(b.lang, b.text) : null;
+			// The runs are the block's own text, cut where the colour changes; each is a text binding.
+			const body = lines ? lines.map((line, n) => html`${line.map((p) => (p.cls ? html`<span class=${p.cls}>${p.text}</span>` : p.text))}${n < lines.length - 1 ? '\n' : ''}`) : b.text;
+			return html`<pre>${b.lang ? html`<span class="lang">${b.lang}</span>` : ''}<code>${body}</code></pre>`;
+		}
 		case 'list': {
 			const items = b.items.map((blocks) => item(blocks, c));
 			return b.ordered ? html`<ol start=${String(b.start)}>${items}</ol>` : html`<ul>${items}</ul>`;

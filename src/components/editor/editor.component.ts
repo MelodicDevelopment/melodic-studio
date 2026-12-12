@@ -11,6 +11,7 @@ import { FileIndexStore } from '../../services/file-index.store';
 import { dirName, fileName, isMarkdown, relativeTime } from '../../shared/format';
 import type { FileIndex } from '../../shared/fuzzy';
 import { docStyles, docView, Locator, parseDoc, type DocHooks } from './markdown-doc';
+import { coloursOf } from './code-colours';
 import type { Ref } from '../agents/rich-text';
 import { RunStore } from '../../services/run.store';
 import { SearchStore } from '../../services/search.store';
@@ -362,6 +363,9 @@ export class EditorComponent {
 	/** The checkout's pictures a page has asked for, as addresses it can show; null for one that cannot be shown. */
 	pictures: Record<string, string | null> = {};
 	private readonly _reading = new Set<string>();
+	/** Goes up when the colours of a page's code block have been worked out, or the theme they are in changed: the page is drawn again. */
+	colourings = 0;
+	private _themeWatch: MutationObserver | null = null;
 	private _located: { index: FileIndex; locator: Locator } | null = null;
 	private _indexAsked = false;
 	/** The page on screen and where each one was scrolled to, so coming back to a file finds its place. */
@@ -391,6 +395,12 @@ export class EditorComponent {
 		const locator = this.locator();
 		return {
 			follow: (ref) => void this.follow(ref),
+			code: (lang, text) =>
+				coloursOf(lang, text, () => {
+					if (!this._gone) {
+						this.colourings++;
+					}
+				}),
 			locate: (to) => locator?.find(to, dir) ?? null,
 			picture: (at) => {
 				if (at in this.pictures) {
@@ -472,6 +482,9 @@ export class EditorComponent {
 	onCreate(): void {
 		this.explorer.sync();
 		void this.mount();
+		// A code block's colours are classes of the editor's theme. After a change of theme (once the editor has taken it) they are asked for again.
+		this._themeWatch = new MutationObserver(() => setTimeout(() => !this._gone && this.colourings++, 0));
+		this._themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 		// A run crashing (or its error being dismissed) marks the file on screen at once.
 		effect(() => {
 			this._runs.crashes();
@@ -595,6 +608,7 @@ export class EditorComponent {
 
 	onDestroy(): void {
 		this._gone = true;
+		this._themeWatch?.disconnect();
 		this._search.selection = null;
 		window.clearInterval(this._crashClock);
 		this._crashMarks = null;
