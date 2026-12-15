@@ -63,7 +63,7 @@ export const terminalStyles = () => css`
 		border-right: 1px solid var(--ml-color-border);
 		font-size: 12px;
 		color: var(--ml-color-text-muted);
-		box-shadow: inset 0 2px 0 transparent;
+		box-shadow: inset 0 -2px 0 transparent;
 	}
 	.ttab span {
 		overflow: hidden;
@@ -76,7 +76,7 @@ export const terminalStyles = () => css`
 	.ttab.on {
 		background: var(--ml-color-surface);
 		color: var(--ml-color-text);
-		box-shadow: inset 0 2px 0 var(--ml-color-primary);
+		box-shadow: inset 0 -2px 0 var(--ml-color-primary);
 	}
 	.ttab.shell.ended span {
 		text-decoration: line-through;

@@ -225,7 +225,7 @@ export const appStyles = () => css`
 		padding: 0 8px 0 12px;
 		border-right: 1px solid var(--ml-color-border);
 		color: var(--ml-color-text-muted);
-		box-shadow: inset 0 2px 0 transparent;
+		box-shadow: inset 0 -2px 0 transparent;
 	}
 	.filetab span {
 		overflow: hidden;
@@ -238,7 +238,7 @@ export const appStyles = () => css`
 	.filetab.on {
 		background: var(--ml-color-surface);
 		color: var(--ml-color-text);
-		box-shadow: inset 0 2px 0 var(--ml-color-primary);
+		box-shadow: inset 0 -2px 0 var(--ml-color-primary);
 	}
 	.filetab.preview {
 		padding-right: 12px;
