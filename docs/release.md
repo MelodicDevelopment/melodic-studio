@@ -59,7 +59,7 @@ The update address is `https://github.com/MelodicDevelopment/melodic-studio/...`
 ## Before tagging
 
 CI on pushes to `main` runs on Linux only. When a change touched platform code (paths, processes, the window), run
-Actions → CI → Run workflow first: that is the full macOS / Windows / Linux check.
+Actions → CI → Run workflow first: that checks Windows and Linux. macOS is not in CI (its runners are often all taken), so on a Mac also run `npm run typecheck && npm test && (cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)`.
 
 ## Cutting a release
 

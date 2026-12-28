@@ -1,16 +1,15 @@
 name: CI
 
-# Pushes to main are checked on Linux only (fast, and Linux runners are plentiful). The full three-OS check
-# runs on pull requests, once a week, and from "Run workflow" (do that before tagging a release when the
-# change touched platform code). Changes to docs alone are not checked at all.
+# Pushes to main are checked on Linux only. Pull requests and "Run workflow" add Windows (do that before
+# tagging a release when the change touched platform code). macOS is not here on purpose: GitHub's macOS
+# runners are often all taken, so only a release (release.yml) uses one, and the tests are run on a Mac by
+# hand. Changes to docs alone are not checked at all.
 on:
   push:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
     paths-ignore: ["docs/**", "**/*.md"]
-  schedule:
-    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -22,10 +21,10 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
-      # One platform failing must not hide what the other two say.
+      # One platform failing must not hide what the other says.
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'push' && '[{"name":"Linux","os":"ubuntu-latest"}]' || '[{"name":"macOS","os":"macos-latest"},{"name":"Windows","os":"windows-latest"},{"name":"Linux","os":"ubuntu-latest"}]') }}
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"name":"Linux","os":"ubuntu-latest"}]' || '[{"name":"Windows","os":"windows-latest"},{"name":"Linux","os":"ubuntu-latest"}]') }}
     steps:
       - uses: actions/checkout@v7
 
