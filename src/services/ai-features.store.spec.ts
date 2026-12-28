@@ -529,7 +529,7 @@ describe('review', () => {
 		await tick();
 		expect(w.sent('ai_review_diff').map((c) => c.args)).toEqual([{ id: repos.repo()!.id, scope: 'push', base: null }]);
 		expect(asks().length).toBe(3);
-		expect(options(asks()[0])).toEqual({ tools: ['Read', 'Grep', 'Glob'], model: 'sonnet', quick: true });
+		expect(options(asks()[0])).toEqual({ tools: ['Read', 'Grep', 'Glob'], builtin: ['Read', 'Grep', 'Glob'], model: 'sonnet', quick: true });
 		expect(asks()[0].args.mode).toBe('default');
 		expect(prompt(asks()[0])).toContain('+new');
 		const rv = ai.reviewed()!;

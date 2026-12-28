@@ -9,6 +9,7 @@ import { branchFor, namedBranch, wantsNaming } from '../../shared/branch-name';
 import { RepoStore } from '../../services/repo.store';
 import { HostStore } from '../../services/host.store';
 import { PipelineStore } from '../../services/pipeline.store';
+import { OrchestratorStore } from '../../services/orchestrator.store';
 import { KINDS, kindOf, type WorkKind } from '../../shared/pipeline';
 import { isMac, type AgentMode, type ClaudeSession, type Worktree } from '../../services/backend.service';
 import { fileName, relativeTime } from '../../shared/format';
@@ -138,7 +139,9 @@ function sessionRow(self: AgentsComponent, s: AgentSession, nested: boolean) {
 				${s.kind === 'investigate'
 					? html`<ml-icon icon="sparkle" size="xs"></ml-icon><span class="branch said ${state}">${stateLabel(s)}</span>`
 					: stateLine(s) ||
-						(s.kind === 'ask'
+						(s.kind === 'orchestrate'
+							? html`<ml-icon icon="compass" size="xs"></ml-icon><span class="branch">Tracks this project's jobs</span>`
+							: s.kind === 'ask'
 							? html`<ml-icon icon="chat-circle-dots" size="xs"></ml-icon><span class="branch">${scopeOf(s) === 'history' ? 'Question about history' : 'Question about the code'}</span>`
 							: html`<ml-icon icon="git-branch" size="xs"></ml-icon><span class="branch">${s.branch ?? 'detached'}</span>`)}
 				<span title=${timesLine(s).full}>${relativeTime(s.updated)}</span>
@@ -222,6 +225,8 @@ function newMenu(self: AgentsComponent) {
 				<ml-icon icon="plus" size="xs"></ml-icon>New<ml-icon icon="caret-down" size="xs"></ml-icon>
 			</button>
 			<div class="menu">
+				<button class="mitem ai" ?disabled=${off} title="One agent that keeps track of the others for this project: you tell it what you want, it writes the brief, and you press Start" @click=${() => self.pick(() => self.orchestrators.open())}><ml-icon icon="compass" size="sm"></ml-icon><span class="grow">Orchestrator</span><small>tracks the jobs</small></button>
+				<div class="sep"></div>
 				<button class="mitem" ?disabled=${off} title="Claude Code works on its own branch, in a worktree of its own" @click=${() => self.pick(() => self.openNew())}><ml-icon icon="robot" size="sm"></ml-icon><span class="grow">Task for an agent…</span><small>own worktree</small></button>
 				<button class="mitem" ?disabled=${off} title="A read-only chat about the code: nothing is changed" @click=${() => self.pick(() => agents.openAsk('code'))}><ml-icon icon="chat-circle-dots" size="sm"></ml-icon><span class="grow">Ask about the code…</span><small>read-only</small></button>
 				<button class="mitem" ?disabled=${off} title="A read-only chat that can also read the git history" @click=${() => self.pick(() => agents.openAsk('history'))}><ml-icon icon="clock-counter-clockwise" size="sm"></ml-icon><span class="grow">Ask about its history…</span><small>read-only</small></button>
@@ -845,6 +850,7 @@ export class AgentsComponent {
 	@Service(DialogService) private readonly _dialogs!: DialogService;
 	@Service(AiService) private readonly _ai!: AiService;
 	@Service(PipelineStore) private readonly _pipelines!: PipelineStore;
+	@Service(OrchestratorStore) readonly orchestrators!: OrchestratorStore;
 
 	task = '';
 	/** The kind of work, which sets the pipeline's steps; 'open' is an agent session with none. */

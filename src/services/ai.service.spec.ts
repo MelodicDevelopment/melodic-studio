@@ -57,7 +57,7 @@ describe('where and how a question is asked', () => {
 	test('the tools and the model named are what it runs with, and nothing more', async () => {
 		ai.ask({ prompt: 'Review this.', tools: ['Read', 'Grep'], model: 'sonnet' }).result.catch(() => undefined);
 		const [call] = await started();
-		expect(call.args.options).toEqual({ tools: ['Read', 'Grep'], model: 'sonnet', quick: true });
+		expect(call.args.options).toEqual({ tools: ['Read', 'Grep'], builtin: ['Read', 'Grep'], model: 'sonnet', quick: true });
 		expect(call.args.mode).toBe('default');
 	});
 

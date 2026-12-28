@@ -572,6 +572,7 @@ describe('New', () => {
 		await openNew(el);
 		expect(menuOpen(el)).toBe(true);
 		expect(all(find(el, 'ml-popover')!, 'button:not([slot])').map((b) => read(b))).toEqual([
+			'Orchestrator tracks the jobs',
 			'Task for an agent… own worktree',
 			'Ask about the code… read-only',
 			'Ask about its history… read-only',

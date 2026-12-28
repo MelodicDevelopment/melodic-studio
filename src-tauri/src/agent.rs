@@ -62,6 +62,11 @@ pub struct RunOptions {
     /// The turn runs in a worktree made for the task, which has only what git tracks: Claude is told it
     /// may install the project's dependencies there (`INSTALL_NOTE`). The window sends the rules that allow it.
     pub installs: bool,
+    /// A job's worker, started by the orchestrator: none of the user's settings, only the tools and rules
+    /// given here, and nothing leaves this machine (`DENIED`, `block_push`). In place of the brief it ends with a report.
+    pub locked: bool,
+    /// The turn is an orchestrator's: it gets the tools of `orchestrator.rs` and none of the user's settings.
+    pub orchestrate: bool,
 }
 
 /// What a task is told about its replies, appended to Claude Code's own system prompt every turn
@@ -75,6 +80,24 @@ End the last message of every turn with a fenced code block that opens with exac
 `did:` what this turn did or found, one plain sentence of at most 25 words; \
 `needs:` what the person must do or decide next, one sentence, or the single word nothing; \
 and only when needs is a question with two or three obvious short answers, one `choice:` line per answer, each at most five words, worded so it can be sent back to you as the reply.";
+
+/// What a job's worker is told instead of `BRIEF_RULES`, under the same limits. The block keeps the brief's name and
+/// lines and adds the report's, so the window has one parser (`src/shared/brief.ts`); change both together.
+pub const REPORT_RULES: &str = "You are a worker on one job inside Melodic Studio. An orchestrator wrote your brief and one person decides. \
+Before anything else in your first turn, read CLAUDE.md at the top of the repository if there is one and follow it. \
+Nothing may leave this machine: never push, publish, deploy or send anything; such commands are blocked, so do not look for a way around it. \
+Stop and report, instead of pushing on, when you need a product decision, when the same approach has failed twice, or when the work turns out larger than the brief. \
+Keep every reply short and lead with the outcome. \
+End the last message of every turn with a fenced code block that opens with exactly ```brief (the word brief, not text) and holds these lines and nothing else: \
+`title:` the name of the job; \
+`job:` the name of the job; \
+`state:` one of working (this step is finished and more of the job is left), blocked (you wait on something that is not the person, say what in needs), needs-me (the person must decide or do something) or done (everything the brief asks for is done); \
+`did:` what you changed, one plain sentence of at most 25 words; \
+one `check:` line for each check you ran yourself and its result, or `check: none`; \
+`untested:` what nobody has checked, or nothing; \
+`needs:` what is needed next and from whom, one sentence, or the single word nothing; \
+and only when needs is a question with two or three obvious short answers, one `choice:` line per answer, each at most five words. \
+Never write done on a guess.";
 
 /// What a task in a worktree of its own is told about missing dependencies, appended like `BRIEF_RULES`
 /// and under the same limits (one line, no quotes, `%` or `|`). The commands it names are the ones the
@@ -102,6 +125,25 @@ pub struct Investigate {
     pub target: Option<String>,
 }
 
+/// What a locked turn (`RunOptions.locked`) may never run, whatever else allows it: anything that pushes,
+/// publishes, deploys or sends. These stop Claude's own commands. What a command it may run starts in turn
+/// (an install script) is stopped by `block_push`.
+const DENIED: &[&str] = &["git push", "git remote", "git config", "git send-email", "gh", "glab", "az", "acli", "aws", "gcloud", "kubectl", "helm", "terraform", "vercel", "netlify", "fly", "heroku", "firebase", "wrangler", "docker push", "npm publish", "pnpm publish", "yarn publish", "yarn npm publish", "bun publish", "cargo publish", "dotnet nuget push", "ssh", "scp", "rsync", "curl", "wget"];
+
+/// Make every push in this process, and in everything it starts, fail: git sends pushes to an address that does
+/// not exist. Checked with 2.1.358, where `npm install` ran a postinstall script that pushed in spite of the
+/// rules above, and did not with this. Fetches still work. A remote with a push address of its own is not
+/// rewritten by git, so there every network transport is refused instead.
+fn block_push(c: &mut Command, own_push_url: bool) {
+    let n: usize = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    c.env("GIT_CONFIG_COUNT", (n + 1).to_string());
+    c.env(format!("GIT_CONFIG_KEY_{n}"), "url.studio-push-needs-approval://.pushInsteadOf");
+    c.env(format!("GIT_CONFIG_VALUE_{n}"), "");
+    if own_push_url {
+        c.env("GIT_ALLOW_PROTOCOL", "none");
+    }
+}
+
 fn plain(s: &str, extra: &str) -> bool {
     !s.is_empty() && s.chars().all(|ch| ch.is_ascii_alphanumeric() || extra.contains(ch))
 }
@@ -127,10 +169,18 @@ fn turn_args(mode: &str, resume: Option<&str>, options: &RunOptions, mcp: Option
         // The message is then one line of JSON on stdin, which is the only way an image gets in (checked with 2.1.329).
         args.extend(["--input-format", "stream-json"].map(String::from));
     }
+    if options.locked && mode == "bypassPermissions" {
+        return Err(AppError::msg("A job's worker cannot run in full auto"));
+    }
+    if options.locked && (options.builtin.is_none() || options.tools.is_none()) {
+        return Err(AppError::msg("A job's worker is told exactly which tools it has"));
+    }
     if let Some(config) = mcp {
         // Restricted: the user's own settings (their allow rules, their hooks) do not apply, so what the
         // session may run is exactly the rules below. Its only MCP server is ours.
         args.extend(["--restricted", "--strict-mcp-config", "--mcp-config", config, "--disable-slash-commands"].map(String::from));
+    } else if options.locked {
+        args.extend(["--restricted", "--strict-mcp-config", "--disable-slash-commands"].map(String::from));
     } else if options.quick || options.lean {
         args.extend(["--strict-mcp-config", "--disable-slash-commands"].map(String::from));
     }
@@ -141,7 +191,7 @@ fn turn_args(mode: &str, resume: Option<&str>, options: &RunOptions, mcp: Option
         args.extend(["--model".to_string(), model.to_string()]);
     }
     // One option for both: given twice, only the last would count.
-    let told: Vec<&str> = [(options.brief, BRIEF_RULES), (options.installs, INSTALL_NOTE)].into_iter().filter(|(on, _)| *on).map(|(_, text)| text).collect();
+    let told: Vec<&str> = [(options.brief && !options.locked, BRIEF_RULES), (options.brief && options.locked, REPORT_RULES), (options.installs, INSTALL_NOTE)].into_iter().filter(|(on, _)| *on).map(|(_, text)| text).collect();
     if !told.is_empty() {
         args.extend(["--append-system-prompt".to_string(), told.join(" ")]);
     }
@@ -155,7 +205,11 @@ fn turn_args(mode: &str, resume: Option<&str>, options: &RunOptions, mcp: Option
         (None, Some([])) => args.extend(["--tools".to_string(), String::new()]),
         _ => {}
     }
-    // Last, because the option takes every argument that follows it.
+    if options.locked {
+        args.push("--disallowedTools".into());
+        args.extend(DENIED.iter().map(|command| format!("Bash({command}:*)")));
+    }
+    // Last, like the list above, because each option takes every argument up to the next one.
     if let Some(rules) = options.tools.as_deref().filter(|r| !r.is_empty()) {
         if rules.iter().any(|r| r.is_empty() || r.starts_with('-')) {
             return Err(AppError::msg("Invalid tool rule"));
@@ -261,6 +315,9 @@ pub async fn agent_start(
         // Our own tools ask the user themselves, so Claude Code does not have to.
         options.tools.get_or_insert_with(Vec::new).extend(crate::investigate::tool_rules());
     }
+    if options.orchestrate {
+        options.tools.get_or_insert_with(Vec::new).extend(crate::orchestrator::tool_rules());
+    }
     let (git, _) = main_repo(&state, &id)?;
     if !worktree::belongs(&git, Path::new(&cwd)) {
         return Err(AppError::msg("Agents can only run inside this repository or one of its worktrees"));
@@ -269,8 +326,12 @@ pub async fn agent_start(
         // The user's own checkout is never what an investigation edits or runs.
         Some(_) if crate::paths::same(&cwd, &git.dir) => return Err(AppError::msg("An investigation works in a worktree of its own")),
         Some(investigation) => Some(crate::investigate::prepare(&app, &key, Path::new(&cwd), investigation.target.clone())?),
+        None if options.orchestrate => Some(crate::orchestrator::prepare(&app, &key)?),
         None => None,
     };
+    if options.locked && crate::paths::same(&cwd, &git.dir) {
+        return Err(AppError::msg("A job works in a worktree of its own"));
+    }
     if prompt.trim().is_empty() && options.images.is_empty() && options.files.is_empty() {
         return Err(AppError::msg("Give the agent something to do"));
     }
@@ -299,7 +360,10 @@ pub async fn agent_start(
 
     let mut c = claude();
     c.current_dir(&cwd).args(args);
-    let investigating = mcp.is_some();
+    if options.locked {
+        block_push(&mut c, git.run(&["config", "--get-regexp", r"^remote\..*\.pushurl$"]).is_ok_and(|out| !out.trim().is_empty()));
+    }
+    let investigating = options.investigate.is_some();
     if investigating {
         // A tool of ours waits for the user's answer, which can take as long as the user does.
         c.env("MCP_TOOL_TIMEOUT", "3600000");
@@ -411,12 +475,53 @@ mod tests {
         assert_eq!(fresh[at + 1], format!("{BRIEF_RULES} {INSTALL_NOTE}"), "one option carries both");
         assert_eq!(fresh.iter().filter(|a| *a == "--append-system-prompt").count(), 1);
         assert_eq!(fresh[fresh.len() - 2..], ["--allowedTools", "Bash(npm ci:*)"]);
-        for text in [BRIEF_RULES, INSTALL_NOTE] {
+        for text in [BRIEF_RULES, INSTALL_NOTE, REPORT_RULES] {
             assert!(!text.contains(['"', '%', '|', '\n']), "an argument to a .cmd shim on Windows");
         }
         assert!(!args("acceptEdits", None, RunOptions::default()).contains(&"--append-system-prompt".to_string()));
         assert!(!BRIEF_RULES.contains(['\n', '"', '%', '|']), "the rules must pass through a .cmd shim");
         assert!(turn_args("default", None, &RunOptions { builtin: Some(vec!["Read,Edit".into()]), ..Default::default() }, None, None).is_err());
+    }
+
+    #[test]
+    fn a_worker_is_locked_by_more_than_its_prompt() {
+        let locked = || RunOptions { locked: true, brief: true, builtin: Some(vec!["Read".into(), "Bash".into()]), tools: Some(vec!["Bash(npm ci:*)".into()]), ..Default::default() };
+        let line = args("acceptEdits", None, locked());
+        assert!(line.contains(&"--restricted".to_string()) && line.contains(&"--strict-mcp-config".to_string()), "the user's own settings and servers stay out");
+        assert!(line.contains(&REPORT_RULES.to_string()) && !line.contains(&BRIEF_RULES.to_string()));
+        let from = line.iter().position(|a| a == "--disallowedTools").unwrap();
+        assert!(line[from..].contains(&"Bash(git push:*)".to_string()));
+        assert_eq!(line[line.len() - 2..], ["--allowedTools", "Bash(npm ci:*)"], "the allow-list stays last");
+        assert!(turn_args("bypassPermissions", None, &locked(), None, None).is_err());
+        assert!(turn_args("acceptEdits", None, &RunOptions { builtin: None, ..locked() }, None, None).is_err());
+        assert!(!args("acceptEdits", None, RunOptions::default()).contains(&"--disallowedTools".to_string()), "every other turn is as it was");
+    }
+
+    #[test]
+    fn a_locked_process_cannot_push_even_through_a_script() {
+        let base = std::env::temp_dir().join(format!("studio-locked-{}", crate::investigate::secret()));
+        let (remote, app) = (base.join("remote.git"), base.join("app"));
+        std::fs::create_dir_all(&app).unwrap();
+        let git = crate::git::Git::at(&app);
+        git.run(&["init", "-q", "--bare", &remote.to_string_lossy()]).unwrap();
+        git.run(&["init", "-q", "-b", "main"]).unwrap();
+        git.run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]).unwrap();
+        git.run(&["remote", "add", "origin", &remote.to_string_lossy()]).unwrap();
+        let push = |own: bool, blocked: bool, to: &str| {
+            let mut c = crate::proc::command("git");
+            c.current_dir(&app).args(["push", "-q", to, "main"]);
+            if blocked {
+                block_push(&mut c, own);
+            }
+            c.output().unwrap().status.success()
+        };
+        assert!(!push(false, true, "origin"));
+        assert!(!push(false, true, &remote.to_string_lossy()), "nor to an address typed out");
+        git.run(&["config", "remote.origin.pushurl", &remote.to_string_lossy()]).unwrap();
+        assert!(!push(true, true, "origin"), "nor where the remote has a push address of its own");
+        assert_eq!(crate::git::Git::at(&remote).run(&["branch"]).unwrap().trim(), "", "nothing arrived");
+        assert!(push(false, false, "origin"), "the same push goes through without the block");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

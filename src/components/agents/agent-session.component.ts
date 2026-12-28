@@ -13,6 +13,7 @@ import { WorkspaceStore } from '../../services/workspace.store';
 import { LspService } from '../../services/lsp.service';
 import { HostStore } from '../../services/host.store';
 import { PipelineStore } from '../../services/pipeline.store';
+import { OrchestratorStore } from '../../services/orchestrator.store';
 import { STEP_LABELS, kindOf } from '../../shared/pipeline';
 import { DialogService } from '@melodicdev/components/dialog';
 import type { AgentMode } from '../../services/backend.service';
@@ -30,7 +31,7 @@ const TOOL_ICONS: Record<string, string> = { Read: 'file-text', Edit: 'pencil-si
 function linking(self: AgentSessionComponent, s: AgentSession): RichOptions {
 	const repo = self.repos.repo();
 	const here = !!repo && repo.id === s.repoId && samePath(s.cwd, repo.worktree ?? repo.path);
-	return { files: s.kind === 'ask' || here, commits: s.kind === 'ask' && scopeOf(s) === 'history', root: s.cwd };
+	return { files: s.kind === 'ask' || s.kind === 'orchestrate' || here, commits: s.kind === 'ask' && scopeOf(s) === 'history', root: s.cwd };
 }
 
 /** The "into" choice that makes a new branch instead of picking one. */
@@ -370,8 +371,8 @@ function itemView(self: AgentSessionComponent, s: AgentSession, item: AgentItem,
 		return item.text.trim() ? html`<div class="msg text">${richText(item.text, links, self.follow)}</div>` : '';
 	}
 	// A problem someone else found, passed on to the agent: the review can learn from it, on a click.
-	const teach = item.kind === 'user' && s.kind === 'task' && looksLikeFeedback(item.text);
-	return html`<div class="msg ${item.kind}">${item.text}${item.images?.length ? html`<div class="shots">${item.images.map((name) => sentShot(self, s.id, name))}</div>` : ''}${item.files?.length
+	const teach = item.kind === 'user' && !item.from && s.kind === 'task' && looksLikeFeedback(item.text);
+	return html`<div class="msg ${item.kind} ${item.from ? 'relayed' : ''}">${item.from ? html`<b class="from">${item.from === 'studio' ? 'Melodic Studio' : 'From the orchestrator'}</b>` : ''}${item.text}${item.images?.length ? html`<div class="shots">${item.images.map((name) => sentShot(self, s.id, name))}</div>` : ''}${item.files?.length
 		? html`<div class="shots">${item.files.map((f) => html`<span class="sent-file" title="Sent with this message. Claude reads it from the app's data folder."><ml-icon icon="file" size="sm"></ml-icon><span class="name">${f.label}</span><span class="size">${sizeText(f.size)}</span></span>`)}</div>`
 		: ''}${teach
 		? html`<button class="teach" title="If this is a problem the review should have found, it can learn to: it reviews that commit again and writes itself a check" @click=${() => self.reportMiss(s, item.text)}><ml-icon icon="graduation-cap" size="sm"></ml-icon>Teach the review this</button>`
@@ -469,7 +470,8 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			`;
 		}
 		const running = s.status === 'running';
-		const ask = s.kind === 'ask';
+		const orchestrator = s.kind === 'orchestrate';
+		const ask = s.kind === 'ask' || orchestrator; // both only read
 		const attached = agents.attached()[s.id] ?? [];
 		const adding = agents.attaching()[s.id] ?? 0;
 		// Items before this one wait behind "Show earlier".
@@ -481,7 +483,9 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			<div class="head">
 				<h2 class="grow" title=${s.title}>${nameOf(s)}</h2>
 				${s.group ? html`<ml-button variant="outline" size="sm" @ml:click=${() => agents.compare(s.group!)}><ml-icon slot="icon-start" icon="columns"></ml-icon>Compare attempts</ml-button>` : ''}
-				${ask
+				${orchestrator
+					? html`<ml-button variant="outline" size="sm" title="The Markdown file it follows, .studio/orchestrator.md: edit it like any other. It is read again before every message." @ml:click=${() => void self.orchestrators.openRules(s.id)}><ml-icon slot="icon-start" icon="file-text"></ml-icon>Its rules</ml-button>`
+					: ask
 					? html`<ml-button variant="outline" size="sm" @ml:click=${() => agents.openAsk(scopeOf(s))}><ml-icon slot="icon-start" icon="plus"></ml-icon>New question</ml-button>`
 					: html`<ml-button variant="outline" size="sm" ?disabled=${running} @ml:click=${() => agents.review(s)}><ml-icon slot="icon-start" icon="git-diff"></ml-icon>Review changes</ml-button>
 						<ml-button variant="outline" size="sm" ?disabled=${running || !!self.ai.unavailable()} title=${self.ai.unavailable() || (s.isolated ? 'Goes to its worktree, where Claude looks for bugs and risks in everything it changed, committed or not' : 'Goes to its checkout, where Claude looks for bugs and risks in what is not committed yet')} @ml:click=${() => self.ai.reviewSession(s)}><ml-icon slot="icon-start" icon="sparkle"></ml-icon>Review with Claude</ml-button>`}
@@ -499,7 +503,7 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 					${ask
 						? html`<span title=${`It can use: ${(s.tools ?? []).join(', ')}`}><ml-icon icon="lock-simple" size="sm"></ml-icon>Read-only${scopeOf(s) === 'history' ? ', with git history' : ''}</span>`
 						: ''}
-					<span><ml-icon icon="git-branch" size="sm"></ml-icon>${s.branch ?? 'detached'}</span>
+					${orchestrator ? '' : html`<span><ml-icon icon="git-branch" size="sm"></ml-icon>${s.branch ?? 'detached'}</span>`}
 					${ask ? '' : s.isolated ? html`<span title=${s.cwd}><ml-icon icon="tree-structure" size="sm"></ml-icon>own worktree</span>` : html`<span><ml-icon icon="house" size="sm"></ml-icon>main checkout</span>`}
 					${s.group ? html`<span>Attempt ${s.attempt}</span>` : ''}
 					${!ask && tree?.changes ? html`<span><ml-icon icon="files" size="sm"></ml-icon>${tree.changes} uncommitted</span>` : ''}
@@ -514,6 +518,8 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			${linksDetail(self, s)}
 			${reviewDetail(self, s)}
 			${checkDetail(self, s)}
+			${orchestrator ? html`<ms-orchestrator .sessionId=${s.id}></ms-orchestrator>` : ''}
+			${s.job ? html`<ms-job .sessionId=${s.id}></ms-job>` : ''}
 			${s.pipeline ? html`<ms-pipeline .sessionId=${s.id} @merge=${() => self.openMerge(s)} @pr=${() => void self.openPr(s)}></ms-pipeline>` : briefBlock(self, s)}
 			${!s.pipeline && s.tookOver
 				? html`<details class="was">
@@ -530,9 +536,11 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 
 			<div class="composer" @keydown=${self.keydown}>
 				<ms-attach .box=${s.id} .zone=${self.elementRef}></ms-attach>
-				<ml-textarea rows="3" placeholder=${running ? (ask ? 'Looking for the answer…' : 'The agent is working…') : ask ? 'Ask a follow-up question' : s.pipeline?.step === 'plan' ? 'Ask for changes to the plan' : 'Ask for a change, a fix, or an explanation'} .value=${self.draft} @ml:input=${(e: CustomEvent) => (self.draft = e.detail.value)}></ml-textarea>
+				<ml-textarea rows="3" placeholder=${orchestrator ? (running ? 'It is working. What you write now is sent when it is done.' : 'Tell it what you want done, or ask where things stand') : running ? (ask ? 'Looking for the answer…' : 'The agent is working…') : ask ? 'Ask a follow-up question' : s.pipeline?.step === 'plan' ? 'Ask for changes to the plan' : 'Ask for a change, a fix, or an explanation'} .value=${self.draft} @ml:input=${(e: CustomEvent) => (self.draft = e.detail.value)}></ml-textarea>
 				<div class="row">
-					${ask
+					${orchestrator
+						? html`<span class="note"><ml-icon icon="lock-simple" size="sm"></ml-icon>It can read the code and ask you. Jobs start, and work leaves this machine, only when you press the button.</span>`
+						: ask
 						? html`<span class="note"><ml-icon icon="lock-simple" size="sm"></ml-icon>Read-only: it can search and read${scopeOf(s) === 'history' ? ' the files and the git history' : ' the files'}, and change nothing.</span>`
 						: s.pipeline
 							? html`<ml-select size="sm" title="What the Code and Fix steps may do without asking. The plan only reads." .options=${PIPELINE_MODES} .value=${s.mode} ?disabled=${running} @ml:change=${(e: CustomEvent) => agents.setMode(s.id, e.detail.value as AgentMode)}></ml-select><span class="note">${s.pipeline.step === 'plan' ? 'Changes the plan before you approve it.' : 'More work: committed, reviewed and tested like the rest.'}</span>`
@@ -541,8 +549,8 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 					<span class="grow"></span>
 					<ms-attach-button .box=${s.id}></ms-attach-button>
 					${running
-						? html`<ml-button variant="danger" size="sm" @ml:click=${() => agents.stop(s.id)}>Stop</ml-button>`
-						: html`<ml-button variant="primary" size="sm" ?disabled=${(!self.draft.trim() && !attached.length) || adding > 0} @ml:click=${() => self.send()}>${ask ? 'Ask' : 'Send'}</ml-button>`}
+						? html`<ml-button variant="danger" size="sm" @ml:click=${() => agents.stop(s.id)}>Stop</ml-button>${orchestrator ? html`<ml-button variant="primary" size="sm" ?disabled=${!self.draft.trim()} @ml:click=${() => self.send()}>Send next</ml-button>` : ''}`
+						: html`<ml-button variant="primary" size="sm" ?disabled=${(!self.draft.trim() && !attached.length) || adding > 0} @ml:click=${() => self.send()}>${ask && !orchestrator ? 'Ask' : 'Send'}</ml-button>`}
 				</div>
 			</div>
 		`;
@@ -825,6 +833,18 @@ function transcript(self: AgentSessionComponent, s: AgentSession, from: number, 
 			padding: 8px 12px;
 			border-radius: 10px;
 			background: var(--ml-color-primary-subtle);
+		}
+		/* Not typed by the user: Studio telling an orchestrator what happened, or an orchestrator passing something on. */
+		.msg.relayed {
+			align-self: stretch;
+			background: none;
+			border: 1px solid var(--ml-color-border);
+			color: var(--ml-color-text-muted);
+			font-size: 12px;
+		}
+		.msg .from {
+			display: block;
+			font-size: 11px;
 		}
 		/* Under a message that passes on what someone else found. */
 		.teach {
@@ -1162,6 +1182,7 @@ export class AgentSessionComponent {
 	@Service(WorkspaceStore) readonly workspace!: WorkspaceStore;
 	@Service(HostStore) readonly host!: HostStore;
 	@Service(PipelineStore) readonly pipelines!: PipelineStore;
+	@Service(OrchestratorStore) readonly orchestrators!: OrchestratorStore;
 	@Service(LspService) readonly lsp!: LspService;
 	@Service(ReviewMemoryStore) private readonly _reviewMemory!: ReviewMemoryStore;
 	@Service(DialogService) private readonly _dialogs!: DialogService;
@@ -1322,6 +1343,14 @@ export class AgentSessionComponent {
 
 	send(): void {
 		const s = this.agents.selected();
+		if (s?.kind === 'orchestrate' && s.status === 'running') {
+			// Its turns are short and it is told of things all the time: a message waits for the end of one instead of being lost.
+			if (this.draft.trim()) {
+				this.orchestrators.say(s.id, this.draft);
+				this.draft = '';
+			}
+			return;
+		}
 		// Not while a turn runs or an image is still being made ready: nothing would be sent, and the draft would be gone.
 		if (!s || s.status === 'running' || this.agents.attaching()[s.id]) {
 			return;

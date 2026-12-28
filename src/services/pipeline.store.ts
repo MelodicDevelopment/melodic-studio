@@ -16,6 +16,7 @@
 import { Injectable, Injector } from '@melodicdev/core/injection';
 import { signal } from '@melodicdev/core/signals';
 import { ToastService } from '@melodicdev/components/toast';
+import { opens } from '../shared/toast-open';
 import { AgentsStore, nameOf, type AgentSession } from './agents.store';
 import { BackendService, asAppError, type RunTarget } from './backend.service';
 import { RepoStore } from './repo.store';
@@ -28,6 +29,8 @@ import { actionWords, holdsShip, prBody, prTitle, prWords, type ShipRules } from
 import { ShipStore } from './ship.store';
 import type { Attachment } from './agent-images';
 import { samePath } from './agent-paths';
+import { JOB_FIXES, briefText, type Job } from '../shared/job';
+import { branchFor } from '../shared/branch-name';
 
 export interface NewPipelineTask {
 	task: string;
@@ -114,7 +117,7 @@ export class PipelineStore {
 		const s = this.session(id);
 		if (s && !this._discarding.has(id) && !this.onScreen(s)) {
 			const repo = Injector.get(RepoStore).app()?.repos.find((r) => r.id === s.repoId);
-			this.toast.show({ variant: 'info', title: `${nameOf(s)} needs you${repo && repo.id !== Injector.get(RepoStore).repo()?.id ? ` · ${repo.name}` : ''}`, message: note, duration: 9000 });
+			opens(this.toast.show({ variant: 'info', title: `${nameOf(s)} needs you${repo && repo.id !== Injector.get(RepoStore).repo()?.id ? ` · ${repo.name}` : ''}`, message: note, duration: 9000 }), () => this.agents.open(id));
 		}
 	}
 
@@ -161,6 +164,22 @@ export class PipelineStore {
 		return true;
 	}
 
+	/**
+	 * Start a job's worker in the orchestrator's repository, without moving the window. Only the user's Start
+	 * button calls this (`OrchestratorStore.press`). Answers its session, or null when it could not start.
+	 */
+	async startJob(repoId: string, job: Job): Promise<string | null> {
+		this.init();
+		const pipeline = { ...newPipeline(job.brief.kind), allowedFixes: JOB_FIXES };
+		const trees = await this.backend.worktrees(repoId).catch(() => []);
+		const [id] = await this.agents.begin({ task: briefText(job.brief), branch: this.agents.freeBranch(branchFor(job.brief.name) || 'agent/job', trees), mode: 'acceptEdits', pipeline, quietly: { repoId, job } });
+		if (!id) {
+			return null;
+		}
+		await this.runStep(id);
+		return id;
+	}
+
 	/** Run the step the pipeline is at, from the start. */
 	private async runStep(id: string, images: Attachment[] = []): Promise<void> {
 		const s = this.session(id);
@@ -183,7 +202,7 @@ export class PipelineStore {
 	}
 
 	/** A Claude turn for one of its steps. `mark` is the session's cost before it, to tell this step's share. */
-	private async turn(id: string, step: ClaudeStep, prompt: string, shown: string, extra: { mode?: 'acceptEdits' | 'default'; tools?: string[]; builtin?: string[]; images?: Attachment[]; asked?: Pipeline } = {}): Promise<void> {
+	private async turn(id: string, step: ClaudeStep, prompt: string, shown: string, extra: { mode?: 'acceptEdits' | 'default'; tools?: string[]; builtin?: string[]; images?: Attachment[]; asked?: Pipeline; from?: 'orchestrator' } = {}): Promise<void> {
 		const s = this.session(id);
 		if (!s?.pipeline) {
 			return;
@@ -194,22 +213,22 @@ export class PipelineStore {
 			this._asked.delete(id);
 		}
 		this.patch(id, (p, x) => withStep({ ...p, step, waiting: false, note: null, reason: null, mark: x.cost }, step, { state: 'run', summary: extra.asked ? 'Working on your message.' : step === 'plan' ? 'Reading the code to write a plan.' : step === 'code' ? 'Writing the code in its worktree.' : `Fixing what round ${p.fixes} found.`, lines: [] }));
-		await this.agents.send(id, prompt, { shown, raw: true, images: extra.images, turn: { mode: extra.mode ?? s.mode, tools: extra.tools, builtin: extra.builtin, model: modelFor(s.pipeline, step) } });
+		await this.agents.send(id, prompt, { shown, raw: true, images: extra.images, from: extra.from, turn: { mode: extra.mode ?? s.mode, tools: extra.tools, builtin: extra.builtin, model: modelFor(s.pipeline, step) } });
 	}
 
 	private plan(id: string, images: Attachment[] = []): Promise<void> {
 		const s = this.session(id)!;
 		const task = s.task || s.title;
-		return this.turn(id, 'plan', pipelinePlanPrompt(task, s.pipeline!.kind), task, { mode: 'default', tools: PLAN_TOOLS, builtin: PLAN_TOOLS, images });
+		return this.turn(id, 'plan', pipelinePlanPrompt(task, s.pipeline!.kind, !!s.job), task, { mode: 'default', tools: PLAN_TOOLS, builtin: PLAN_TOOLS, images });
 	}
 
 	/** Ask for changes to the plan before approving it: another planning turn. */
-	async revisePlan(id: string, feedback: string): Promise<void> {
+	async revisePlan(id: string, feedback: string, from?: 'orchestrator'): Promise<void> {
 		const text = feedback.trim();
 		if (!text) {
 			return;
 		}
-		await this.turn(id, 'plan', `[pipeline-plan]\nChange the plan as asked below, then give the whole plan again, ending with the brief. You can still only read and search the code.\n\n${text}`, text, { mode: 'default', tools: PLAN_TOOLS, builtin: PLAN_TOOLS });
+		await this.turn(id, 'plan', `[pipeline-plan]\nChange the plan as asked below, then give the whole plan again, ending with the brief. You can still only read and search the code.\n\n${text}`, text, { mode: 'default', tools: PLAN_TOOLS, builtin: PLAN_TOOLS, from });
 	}
 
 	/** The user approves the plan (with their answer to its question, if it asked one): coding starts. */
@@ -221,7 +240,7 @@ export class PipelineStore {
 	private code(id: string, answer: string, images: Attachment[] = []): Promise<void> {
 		const s = this.session(id)!;
 		const quick = kindOf(s.pipeline!.kind).skips.includes('plan');
-		const prompt = pipelineCodePrompt(answer, quick && !s.sessionId ? { task: s.task || s.title, kind: s.pipeline!.kind } : null);
+		const prompt = pipelineCodePrompt(answer, quick && !s.sessionId ? { task: s.task || s.title, kind: s.pipeline!.kind } : null, !!s.job);
 		return this.turn(id, 'code', prompt, quick && !s.sessionId ? s.task || s.title : answer ? `Plan approved: ${answer}` : 'Plan approved. Build it.', { images });
 	}
 
@@ -248,7 +267,15 @@ export class PipelineStore {
 		this.patch(id, (x) => withStep({ ...x, mark: undefined }, step, { cost: x.steps[step].cost + share }));
 		const asked = this._asked.get(id);
 		this._asked.delete(id);
-		if (asked && step !== 'plan' && (await this.untouched(s, asked))) {
+		// A worker that stops and says so has stopped: nothing is committed, reviewed or tested over its head.
+		const report = s.brief?.report;
+		if (s.job && ok && !stopped && step !== 'plan' && (report?.state === 'needs-me' || report?.state === 'blocked')) {
+			this.wait(id, s.brief?.needs ?? (report.state === 'blocked' ? 'The worker is blocked and did not say by what.' : 'The worker needs you and did not say for what.'), step);
+			return;
+		}
+		// A job that had stopped to ask is different: its answer was what it waited for, so a report of done goes on to the checks.
+		const answered = !!s.job && asked?.reason === 'halted' && ok && !stopped;
+		if (asked && !answered && step !== 'plan' && (await this.untouched(s, asked))) {
 			// A question, answered: nothing to commit or check, so it stands where it stood, with what the answer cost.
 			this.patch(id, (x) => withStep({ ...asked, models: x.models }, step, { cost: asked.steps[step].cost + share }));
 			void this.look(id, true);
@@ -261,6 +288,10 @@ export class PipelineStore {
 		if (!ok) {
 			const said = [...s.items].reverse().find((i) => i.kind === 'error')?.text ?? 'Claude Code failed.';
 			this.wait(id, `This step failed: ${said.slice(0, 200)}`, step);
+			return;
+		}
+		if (s.job && !report && step !== 'plan') {
+			this.wait(id, 'The worker ended without its report, so nothing is taken as done. Ask it where it stands, or carry on.', step);
 			return;
 		}
 		if (step === 'plan') {
@@ -326,11 +357,11 @@ export class PipelineStore {
 		const brief = s.brief;
 		const kind = step === 'fix' ? 'fix' : 'code';
 		try {
-			const done = await this.backend.pipelineCommit(s.repoId, s.cwd, commitMessage(kind, brief?.title ?? nameOf(s), brief?.did ?? '', p.fixes));
+			const done = await this.backend.pipelineCommit(s.repoId, s.cwd, commitMessage(kind, brief?.title ?? nameOf(s), brief?.did ?? '', p.fixes), !s.job);
 			if (!done.committed) {
 				return done.head;
 			}
-			const pushed = done.pushed ? `Committed ${done.head.slice(0, 7)} and pushed ${s.branch ?? 'its branch'}.` : `Committed ${done.head.slice(0, 7)}; not pushed: ${done.pushError ?? 'no remote'}.`;
+			const pushed = s.job ? `Committed ${done.head.slice(0, 7)} on this machine; pushing waits for your approval.` : done.pushed ? `Committed ${done.head.slice(0, 7)} and pushed ${s.branch ?? 'its branch'}.` : `Committed ${done.head.slice(0, 7)}; not pushed: ${done.pushError ?? 'no remote'}.`;
 			this.patch(id, (x) => withStep({ ...x, pushed }, step, { lines: [...x.steps[step].lines.filter((l) => !l.startsWith('Committed ')), pushed] }));
 			return done.head;
 		} catch (e) {
@@ -463,7 +494,7 @@ export class PipelineStore {
 		if (next === 'ship') {
 			this.patch(id, (x) => withStep(x, 'fix', { state: x.fixes ? 'done' : x.steps.fix.state === 'skip' ? 'skip' : 'next' }));
 			const rules = this.rules(id);
-			const next = !rules ? undefined : rules.action === 'pr' && p.pr ? `Pull request #${p.pr.id} has it already.` : rules.when === 'clean' ? `The rule set “${rules.name}” ships it when nothing is left unchecked.` : `${actionWords(rules)}.`;
+			const next = !rules ? undefined : rules.action === 'pr' && p.pr ? `Pull request #${p.pr.id} has it already.` : rules.when === 'clean' && !this.session(id)?.job ? `The rule set “${rules.name}” ships it when nothing is left unchecked.` : `${actionWords(rules)}.`;
 			this.wait(id, shipNote(p, next), 'ship', 'ship');
 			void this.look(id, true);
 			void this.shipAlone(id);
@@ -568,10 +599,10 @@ export class PipelineStore {
 	 * started it: the user's click on the Ship step, or the rules themselves (`shipAlone`). False when it
 	 * did not ship; the task then waits at Ship again and says why.
 	 */
-	async ship(id: string, by: 'you' | 'rules' = 'you'): Promise<boolean> {
+	async ship(id: string, by: 'you' | 'rules' = 'you', as: ShipRules | null = null): Promise<boolean> {
 		const s = this.session(id);
 		const p = s?.pipeline;
-		const rules = this.rules(id);
+		const rules = as ?? this.rules(id);
 		if (!s || !p || !rules || p.step !== 'ship' || !p.waiting || p.reason !== 'ship' || !s.isolated || s.status === 'running' || this._shipping.has(id)) {
 			return false;
 		}
@@ -584,7 +615,7 @@ export class PipelineStore {
 			this.patch(id, (x) => withStep({ ...x, ...more, shippedBy: by === 'rules' ? rules.name : null }, 'ship', { state: 'done', summary: by === 'rules' ? `${summary} Done by the rule set “${rules.name}”, without a click.` : summary }));
 			this.agents.markDone(id);
 			if (by === 'rules' || !this.onScreen(s)) {
-				this.toast.success(`${nameOf(s)} shipped`, summary);
+				opens(this.toast.success(`${nameOf(s)} shipped`, summary), () => this.agents.open(id));
 			}
 		};
 		try {
@@ -593,6 +624,10 @@ export class PipelineStore {
 				shipped(`Pull request #${p.pr.id} was merged on the host: its work is in the main branch.`);
 				await this.cleanUp(id, 'merged');
 			} else if (rules.action === 'pr') {
+				if (s.job) {
+					// A job's work has stayed on this machine until now: the click that brought us here is the approval to push it.
+					await this.backend.pipelinePush(s.repoId, s.cwd, p.checked?.head ?? '');
+				}
 				const { existed, ...pr } = await this.backend.pipelinePr(s.repoId, s.cwd, prTitle(s.brief?.title || nameOf(s)), body, rules.into, rules.draft);
 				shipped(prWords(pr, existed), { pr });
 			} else {
@@ -617,7 +652,8 @@ export class PipelineStore {
 	 * leaves it waiting for the user, which the Ship step says.
 	 */
 	private async shipAlone(id: string): Promise<void> {
-		if (this.rules(id)?.when !== 'clean') {
+		// Nothing of a job's leaves this machine, or reaches a branch of the user's, without their click.
+		if (this.rules(id)?.when !== 'clean' || this.session(id)?.job) {
 			return;
 		}
 		const halts = this.halts(id);
@@ -637,7 +673,7 @@ export class PipelineStore {
 	/** Why a task waiting at Ship was not shipped by its rules, for the Ship step to say; null when its rules do not act by themselves. */
 	held(s: AgentSession): string | null {
 		const rules = this.rules(s.id);
-		return rules?.when === 'clean' && s.pipeline ? holdsShip(this.evidence(s), s.brief?.needs) : null;
+		return rules?.when === 'clean' && s.pipeline ? s.job ? 'A job waits for your approval.' : holdsShip(this.evidence(s), s.brief?.needs) : null;
 	}
 
 	/** The words on the rule set's button for a task, or null without a rule set. */
@@ -668,7 +704,7 @@ export class PipelineStore {
 			if (repos.repo()?.id === s.repoId && this.agents.worktrees().some((w) => w.active && !w.isMain && samePath(w.path, s.cwd))) {
 				await this.agents.view(null, 'agents'); // the app leaves the checkout before it goes
 			}
-			const done = await this.backend.pipelineClean(s.repoId, s.cwd, s.branch);
+			const done = await this.backend.pipelineClean(s.repoId, s.cwd, s.branch, !!s.job && why === 'merged');
 			const gone = [done.removedTree ? 'its worktree' : '', done.deletedBranch ? s.branch : '', ...done.deletedRemote].filter(Boolean);
 			if (gone.length) {
 				this.toast.success(CLEANED[why], `Removed ${gone.join(', ')}.`);
@@ -753,13 +789,13 @@ export class PipelineStore {
 	 * answers it, and what it did decides the rest (`turnEnded`): a changed worktree is more work, committed and
 	 * checked like any other; an untouched one was a question, and the task goes back to where it waited.
 	 */
-	async message(id: string, text: string, images: Attachment[] = []): Promise<void> {
+	async message(id: string, text: string, images: Attachment[] = [], from?: 'orchestrator'): Promise<void> {
 		const p = this.session(id)?.pipeline;
 		if (p?.step === 'plan') {
-			return this.revisePlan(id, text);
+			return this.revisePlan(id, text, from);
 		}
 		const step: ClaudeStep = p && p.fixes ? 'fix' : 'code';
-		await this.turn(id, step, text, text, { images, asked: p && (p.waiting || p.step === 'done') ? p : undefined });
+		await this.turn(id, step, text, text, { images, from, asked: p && (p.waiting || p.step === 'done') ? p : undefined });
 	}
 }
 

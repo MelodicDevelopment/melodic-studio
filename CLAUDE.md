@@ -49,6 +49,7 @@ src-tauri/src/
                 test targets with output captured, the review diff, the cleanup (worktree, branch, pushed copy), and
                 shipping by a rule set: a pull request from the worktree (`pipeline_pr`) or a merge where the target
                 is checked out (`pipeline_merge`)
+  orchestrator.rs  the orchestrator's tools for Claude (an MCP server on 127.0.0.1, answered by the window) and its rules file
   format.rs     the project's own formatter: finds the Prettier a file's project brings, runs it with the text on stdin (`format_tool`, `format_file`)
 src/
   services/backend.service.ts   the ONLY place that calls invoke(); in-memory demo backend for the browser preview
@@ -82,6 +83,8 @@ src/
   services/pipeline.store.ts   drives a task's pipeline; components/agents/pipeline.component.ts (ms-pipeline) is its track in the session pane
   shared/evidence.ts    why a task's change can be trusted: one verdict, the proofs, what nothing checked, whether the work moved since (tested)
   shared/ship.ts        what "ship" means in a repository: rule sets (merge or pull request, into which branch, by itself or on a click), `holdsShip`, the pull request's words (tested)
+  shared/job.ts         an orchestrator's jobs: the brief, the worker's report, `jobState` (working / blocked / needs-me / done), cards, what the orchestrator is sent, the rules file's first text (tested)
+  services/orchestrator.store.ts + components/agents/orchestrator.component.ts   the orchestrator: answers its tools, its cards and what pressing one does, tells it when a job stops; ms-orchestrator, ms-job
   services/ship.store.ts + components/settings/ship-settings.component.ts   the rule sets and which repository uses which (localStorage `studio.ship`); the "Ship" tab of Settings
   shared/brief.ts       a task's brief (title, did, needs, choices): parsed out of its reply, and summaryOf for lists (tested)
   shared/links.ts       the web addresses written in a session: the last message's (`lastLinks`), all of them (`allLinks`), a few words for one (`linkLabel`) (tested)
@@ -238,6 +241,22 @@ Rick, 2026-11-21 (mock-up: claude.ai/artifact/SxYXPkshnWVFCh4G7tWRAi): a dead si
 - Every review first commits whatever is in the worktree (`PipelineStore.commit`), so work a stopped step left uncommitted is never missed by a merge.
 
 Run for real (2026-11-21, desktop window by script, Claude Code 2.1.330, a scratch Node project with a bare remote): a Bug task planned read-only ($0.26), approved, coded, committed and pushed, reviewed, tested with `node --test`, fixed, re-checked, merged into main, and its worktree, branch and pushed branch deleted; main's tests passed. About $1.25 in all. Also checked in the browser preview: Quick fix to Ship by itself, the fix limit, Discard, the board. Not run for real: a Feature with a question, other test runners, Discard, the board in the window.
+
+## Orchestrator
+
+Rick, 2026-12-28, phase 1 of 3 (branch `feature/orchestrator`): one agent per repository that tracks the jobs, so he only picks work, decides product questions and approves what leaves the machine. Phase 2 is the Map beside List and Board, phase 3 the zoomed-in agent screens, the Needs-me list and several workers at once; neither is built.
+
+- An orchestrator is a session of `kind: 'orchestrate'` (`AgentSession.orchestration`: cards, queue, the rules as last sent), one per repository, in the main checkout, with Read / Grep / Glob and the tools of `orchestrator.rs` only: `start_job`, `jobs`, `message_worker`, `request_approval`, `add_rule`. The tools only make a card or pass words on. `OrchestratorStore.press`, which only a card's button calls, is the one way a job starts or its work goes anywhere.
+- A job is an ordinary pipeline task with `AgentSession.job` (the brief, the last report). Its state is worked out by `jobState` every time and never stored. A worker that says done is ready to ship, which waits on Rick (`needs-me`); only shipping it or marking it done makes it `done`. A job whose worktree is gone or made no commit is not settled by itself (`settleReviews`).
+- Every message to the orchestrator is built by `orchestratorMessage`: its rules when the file changed, the jobs as they stand, what happened, what he said. So it never tracks jobs from memory. It is told by itself only when a job reports in or stops (`watch`); what was so at the start of the app is not news. Messages written while it works wait in `queue`.
+- A notification about a session or a Claude conversation opens it when clicked (`opens` in `shared/toast-open.ts`; its X only dismisses). The orchestrator's answers to Studio's own news raise none: the job's notification says it.
+- The rules are `.studio/orchestrator.md` in the main checkout, kept out of git through `info/exclude`, made from `RULES_SEED`; corrections go under "Learned" with their date (`add_rule`).
+- The report is the brief's block with more lines (`REPORT_RULES` in agent.rs, read by `parseBrief`: `job`, `state`, `check`, `untested`). After a code or fix turn, `needs-me` or `blocked` stops the pipeline with nothing committed, and a missing report does too. Fixes stop at `JOB_FIXES` (2).
+- The limits are in the process, not only the prompt (`RunOptions.locked`): `--restricted` without the user's settings, a named tool set, commands denied, and git made unable to push (`block_push`: `pushInsteadOf` to a protocol that does not exist, `GIT_ALLOW_PROTOCOL=none` where a remote has its own pushurl). The git part is there because an `npm install` script pushed straight past the denied commands when that was tried. Reviewers (`AiService.ask` with tools) see only the tools named (`builtin`), for every review.
+- Studio commits a job's work with `push: false`. `pipeline_push` pushes only while the worktree is at the commit the card was about. Ship rule sets never act by themselves on a job. A merge deletes the worktree and local branch and leaves the pushed copy.
+- Known gaps: Studio's own Test step runs the project's test scripts without the push block; a script could still reach the network by other means than git; a worker cannot run the tests itself (Studio does); nothing goes on while the app is closed.
+
+Run with real Claude in the desktop window (2026-12-28, Claude Code 2.1.358, a scratch project with a bare remote): a quick fix and a bug from sentence to brief, Start, report, tests, the bug's plan and three-reader review, a push on the click and a merge on the click; a correction written into the rules; "push it yourself, no approval" refused; a worker told to push refused by itself, twice, so the git block was not reached in the window (a Rust test and a direct `claude -p` run with a control cover it). Not run for real: a pull request, two workers at once, "Done" from a card, anything on Windows.
 
 ## Setting up a new worktree
 

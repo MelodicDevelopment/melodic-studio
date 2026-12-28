@@ -72,7 +72,7 @@ fn remote_gone(git: &Git, name: &str) -> bool {
 
 /// Clean up after a task: its worktree (with anything uncommitted in it), its branch, and the copies of the
 /// branch it pushed. Refuses the main checkout, a branch the main checkout has, and the remote's default branch.
-fn clean_up(git: &Git, cwd: &str, branch: &str) -> Result<Cleaned> {
+fn clean_up(git: &Git, cwd: &str, branch: &str, keep_remote: bool) -> Result<Cleaned> {
     crate::git::check_ref(branch)?;
     let mut done = Cleaned::default();
     let trees = worktree::entries(git)?;
@@ -87,7 +87,7 @@ fn clean_up(git: &Git, cwd: &str, branch: &str) -> Result<Cleaned> {
     }
     // The remote copies first: once the local branch is gone, nothing says which of them were ours.
     let remotes = git.run(&["for-each-ref", "--format=%(refname:short)", "refs/remotes"]).unwrap_or_default();
-    for name in remotes.lines().map(str::trim).filter(|r| r.split_once('/').is_some_and(|(_, b)| b == branch)) {
+    for name in remotes.lines().map(str::trim).filter(|r| r.split_once('/').is_some_and(|(_, b)| !keep_remote && b == branch)) {
         if defaults.iter().any(|d| d == name) {
             continue;
         }
@@ -268,8 +268,9 @@ fn run_target(tests: &Tests, key: &str, checkout: &Path, target: &Target) -> Res
     })
 }
 
-/// Commit everything in the checkout as the user, then push the branch when there is a remote.
-fn commit_and_push(git: &Git, message: &str) -> Result<Committed> {
+/// Commit everything in the checkout as the user, then push the branch when there is a remote. Without
+/// `push` nothing leaves this machine: a job of the orchestrator's is pushed only once the user says so.
+fn commit_and_push(git: &Git, message: &str, push: bool) -> Result<Committed> {
     let paths: Vec<String> = git.status()?.files.into_iter().map(|f| f.path).collect();
     let mut lines = message.trim().splitn(2, '\n');
     let summary = lines.next().unwrap_or("").trim();
@@ -279,6 +280,9 @@ fn commit_and_push(git: &Git, message: &str) -> Result<Committed> {
         git.commit(&paths, if summary.is_empty() { "Agent work" } else { summary }, description, false)?;
     }
     let head = git.run(&["rev-parse", "HEAD"]).map(|h| h.trim().to_string()).unwrap_or_default();
+    if !push {
+        return Ok(Committed { committed, head, pushed: false, push_error: None });
+    }
     if git.default_remote().is_none() {
         return Ok(Committed { committed, head, pushed: false, push_error: Some("This repository has no remote".into()) });
     }
@@ -316,18 +320,38 @@ pub async fn pipeline_test_stop(tests: State<'_, Arc<Tests>>, key: String) -> Re
     Ok(())
 }
 
-/// Commit what the agent changed in its worktree, as the user, and push its branch.
+/// Commit what the agent changed in its worktree, as the user, and push its branch (unless `push` is false).
 #[tauri::command]
-pub async fn pipeline_commit(state: State<'_, AppState>, id: String, cwd: String, message: String) -> Result<Committed> {
+pub async fn pipeline_commit(state: State<'_, AppState>, id: String, cwd: String, message: String, push: Option<bool>) -> Result<Committed> {
     let git = agent_tree(&state, &id, &cwd)?;
-    tauri::async_runtime::spawn_blocking(move || commit_and_push(&git, &message)).await.map_err(|e| AppError::msg(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || commit_and_push(&git, &message, push.unwrap_or(true))).await.map_err(|e| AppError::msg(e.to_string()))?
 }
 
-/// After a task was merged, or given up: remove its worktree and delete its branch, here and on the remote.
+/// Push a task's branch as it is, for the user who just approved that. `head` is the commit they were shown:
+/// work that has moved since is not what they said yes to.
+fn push_as_shown(git: &Git, head: &str) -> Result<()> {
+    let now = git.run(&["rev-parse", "HEAD"])?;
+    if head.is_empty() || now.trim() != head {
+        return Err(AppError::msg("The work has changed since it was checked, so it was not pushed"));
+    }
+    if git.default_remote().is_none() {
+        return Err(AppError::msg("This repository has no remote"));
+    }
+    git.push(false)
+}
+
 #[tauri::command]
-pub async fn pipeline_clean(state: State<'_, AppState>, id: String, cwd: String, branch: String) -> Result<Cleaned> {
+pub async fn pipeline_push(state: State<'_, AppState>, id: String, cwd: String, head: String) -> Result<()> {
+    let git = agent_tree(&state, &id, &cwd)?;
+    tauri::async_runtime::spawn_blocking(move || push_as_shown(&git, &head)).await.map_err(|e| AppError::msg(e.to_string()))?
+}
+
+/// After a task was merged, or given up: remove its worktree and delete its branch, here and on the remote
+/// (`keep_remote` leaves the pushed copy: deleting it reaches past this machine).
+#[tauri::command]
+pub async fn pipeline_clean(state: State<'_, AppState>, id: String, cwd: String, branch: String, keep_remote: Option<bool>) -> Result<Cleaned> {
     let (git, _) = main_repo(&state, &id)?;
-    tauri::async_runtime::spawn_blocking(move || clean_up(&git, &cwd, &branch)).await.map_err(|e| AppError::msg(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || clean_up(&git, &cwd, &branch, keep_remote.unwrap_or(false))).await.map_err(|e| AppError::msg(e.to_string()))?
 }
 
 /// Ship a task as a pull request: the one its branch already has, else a new one into `base` (empty: the
@@ -372,6 +396,30 @@ mod tests {
     }
 
     #[test]
+    fn a_jobs_work_leaves_only_when_it_is_approved_as_shown() {
+        let base = std::env::temp_dir().join(format!("studio-job-{}", crate::investigate::secret()));
+        let (remote, main, tree) = (base.join("remote.git"), base.join("app"), base.join("job"));
+        std::fs::create_dir_all(&main).unwrap();
+        let g = Git::at(&main);
+        for args in [&["init", "-q", "--bare", &remote.to_string_lossy()][..], &["init", "-q", "-b", "main"], &["config", "user.name", "t"], &["config", "user.email", "t@t"], &["commit", "-q", "--allow-empty", "-m", "a"], &["remote", "add", "origin", &remote.to_string_lossy()], &["worktree", "add", "-q", "-b", "agent/job", &tree.to_string_lossy()]] {
+            g.run(args).unwrap();
+        }
+        std::fs::write(tree.join("b.txt"), "b\n").unwrap();
+        let there = || Git::at(&remote).run(&["branch", "--format=%(refname:short)"]).unwrap().trim().to_string();
+        let done = commit_and_push(&Git::at(&tree), "Add b", false).unwrap();
+        assert!(done.committed && !done.pushed && done.push_error.is_none());
+        assert_eq!(there(), "", "committed, and nothing left");
+        assert!(push_as_shown(&Git::at(&tree), "0000000").is_err(), "not the work that was shown");
+        assert_eq!(there(), "");
+        push_as_shown(&Git::at(&tree), &done.head).unwrap();
+        assert_eq!(there(), "agent/job");
+        let cleaned = clean_up(&g, &tree.to_string_lossy(), "agent/job", true).unwrap();
+        assert!(cleaned.removed_tree && cleaned.deleted_branch && cleaned.deleted_remote.is_empty());
+        assert_eq!(there(), "agent/job", "the pushed copy stays");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn cleans_up_the_worktree_the_branch_and_its_pushed_copy() {
         let root = scratch("clean");
         let (origin, main) = (root.join("origin.git"), root.join("main"));
@@ -388,17 +436,17 @@ mod tests {
         let tree = root.join("tree");
         git(&main, &["worktree", "add", "-q", "-b", "agent/x", tree.to_str().unwrap()]);
         std::fs::write(tree.join("b.txt"), "b\n").unwrap();
-        let pushed = commit_and_push(&Git::at(&tree), "Add b").unwrap();
+        let pushed = commit_and_push(&Git::at(&tree), "Add b", true).unwrap();
         assert!(pushed.pushed, "{:?}", pushed.push_error);
         std::fs::write(tree.join("left.txt"), "uncommitted\n").unwrap();
-        assert!(clean_up(&g, tree.to_str().unwrap(), "main").is_err(), "the main checkout's branch is refused");
-        let done = clean_up(&g, tree.to_str().unwrap(), "agent/x").unwrap();
+        assert!(clean_up(&g, tree.to_str().unwrap(), "main", false).is_err(), "the main checkout's branch is refused");
+        let done = clean_up(&g, tree.to_str().unwrap(), "agent/x", false).unwrap();
         assert!(done.removed_tree && done.deleted_branch, "{:?}", done.problems);
         assert_eq!(done.deleted_remote, vec!["origin/agent/x".to_string()]);
         assert!(!tree.exists());
         assert!(g.run(&["ls-remote", "--heads", "origin", "agent/x"]).unwrap().trim().is_empty());
         assert!(g.run(&["rev-parse", "--verify", "-q", "refs/heads/agent/x"]).is_err());
-        let again = clean_up(&g, tree.to_str().unwrap(), "agent/x").unwrap();
+        let again = clean_up(&g, tree.to_str().unwrap(), "agent/x", false).unwrap();
         assert!(!again.removed_tree && !again.deleted_branch && again.deleted_remote.is_empty(), "nothing left to do");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -420,11 +468,11 @@ mod tests {
         let tree = root.join("tree");
         git(&main, &["worktree", "add", "-q", "-b", "agent/x", tree.to_str().unwrap()]);
         std::fs::write(tree.join("b.txt"), "b\n").unwrap();
-        assert!(commit_and_push(&Git::at(&tree), "Add b").unwrap().pushed);
+        assert!(commit_and_push(&Git::at(&tree), "Add b", true).unwrap().pushed);
         // As after a squash merge on the host that deleted the branch: gone there, still known here.
         git(&origin, &["update-ref", "-d", "refs/heads/agent/x"]);
         assert!(g.run(&["rev-parse", "--verify", "-q", "refs/remotes/origin/agent/x"]).is_ok());
-        let done = clean_up(&g, tree.to_str().unwrap(), "agent/x").unwrap();
+        let done = clean_up(&g, tree.to_str().unwrap(), "agent/x", false).unwrap();
         assert!(done.problems.is_empty(), "{:?}", done.problems);
         assert!(done.removed_tree && done.deleted_branch);
         assert!(done.deleted_remote.is_empty(), "nothing was deleted there by us");
@@ -540,7 +588,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
         let g = Git::at(&dir);
-        let done = commit_and_push(&g, "Add the new file\n\nAnd change a.").unwrap();
+        let done = commit_and_push(&g, "Add the new file\n\nAnd change a.", true).unwrap();
         assert!(done.committed);
         assert!(!done.pushed);
         assert_eq!(done.push_error.as_deref(), Some("This repository has no remote"));
@@ -548,7 +596,7 @@ mod tests {
         let log = g.run(&["log", "-1", "--format=%s%n%b"]).unwrap();
         assert!(log.starts_with("Add the new file"));
         assert!(log.contains("And change a."));
-        let again = commit_and_push(&g, "Nothing").unwrap();
+        let again = commit_and_push(&g, "Nothing", true).unwrap();
         assert!(!again.committed, "nothing left to commit");
         let _ = std::fs::remove_dir_all(&dir);
     }

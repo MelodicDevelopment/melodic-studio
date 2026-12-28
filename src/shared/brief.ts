@@ -15,6 +15,7 @@
  * bindings only.
  */
 import { urlsIn } from './links.ts';
+import type { Report, ReportState } from './job.ts';
 
 export interface Brief {
 	/** A name for the whole task, a few words. */
@@ -30,8 +31,11 @@ export interface Brief {
 	 * stripped of Markdown, which can break an address. Absent when there are none.
 	 */
 	links?: string[];
+	/** The rest of a job worker's report (`REPORT_RULES` in agent.rs): only there when the block says its state. */
+	report?: Report;
 }
 
+const REPORT_STATES: readonly ReportState[] = ['working', 'blocked', 'needs-me', 'done'];
 const MAX_TITLE = 60;
 const MAX_LINE = 280;
 const MAX_CHOICE = 60;
@@ -100,19 +104,24 @@ export function parseBrief(text: string): { brief: Brief | null; rest: string } 
 	}
 	const fields: Record<string, string> = {};
 	const choices: string[] = [];
+	const checks: string[] = [];
 	for (const raw of text.slice(block.bodyStart, block.bodyEnd).split(/\r?\n/)) {
-		const m = /^\s*[-*]?\s*(title|did|needs|choice)\s*:\s*(.*)$/i.exec(raw);
+		const m = /^\s*[-*]?\s*(title|did|needs|choice|job|state|check|untested)\s*:\s*(.*)$/i.exec(raw);
 		if (!m) {
 			continue;
 		}
 		const key = m[1].toLowerCase();
-		const value = plainSummary(m[2], key === 'title' ? MAX_TITLE : key === 'choice' ? MAX_CHOICE : MAX_LINE);
+		const value = plainSummary(m[2], key === 'title' || key === 'job' ? MAX_TITLE : key === 'choice' ? MAX_CHOICE : MAX_LINE);
 		if (!value) {
 			continue;
 		}
 		if (key === 'choice') {
 			if (choices.length < MAX_CHOICES && !choices.includes(value)) {
 				choices.push(value);
+			}
+		} else if (key === 'check') {
+			if (checks.length < 10 && !NOTHING.test(value)) {
+				checks.push(value);
 			}
 		} else {
 			fields[key] = value;
@@ -122,9 +131,13 @@ export function parseBrief(text: string): { brief: Brief | null; rest: string } 
 		return { brief: null, rest: text };
 	}
 	const needs = !fields.needs || NOTHING.test(fields.needs) ? null : fields.needs;
+	// "needs me", "Needs-me.": the words count, not how they were written.
+	const said = (fields.state ?? '').toLowerCase().replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '');
+	const state = REPORT_STATES.find((x) => x === said);
+	const report: Report | null = state ? { job: fields.job ?? '', state, checks, untested: !fields.untested || NOTHING.test(fields.untested) ? '' : fields.untested } : null;
 	const links = urlsIn(text.slice(block.bodyStart, block.bodyEnd));
 	return {
-		brief: { title: fields.title ?? '', did: fields.did ?? '', needs, choices: needs ? choices : [], ...(links.length ? { links } : {}) },
+		brief: { title: fields.title ?? '', did: fields.did ?? '', needs, choices: needs ? choices : [], ...(links.length ? { links } : {}), ...(report ? { report } : {}) },
 		rest: [text.slice(0, block.start).replace(/\s+$/, ''), text.slice(block.end).replace(/^\s*\n/, '').replace(/\s+$/, '')].filter(Boolean).join('\n'),
 	};
 }

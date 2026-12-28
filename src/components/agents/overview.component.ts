@@ -107,7 +107,7 @@ function looseCard(self: AgentsOverviewComponent, e: Entry) {
 	const s = e.session;
 	const c = e.conv;
 	const sum = s ? summary(s) : null;
-	const kind = c ? 'Conversation' : s!.kind === 'ask' ? 'Question' : s!.kind === 'investigate' ? 'Investigation' : 'Open-ended';
+	const kind = c ? 'Conversation' : s!.kind === 'orchestrate' ? 'Orchestrator' : s!.kind === 'ask' ? 'Question' : s!.kind === 'investigate' ? 'Investigation' : 'Open-ended';
 	const name = s ? nameOf(s) : c!.title;
 	const said = s
 		? (sum!.needs ?? sum!.now ?? (s.kind === 'investigate' ? stateLabel(s) : sum!.did))
@@ -186,7 +186,7 @@ function sessionCard(self: AgentsOverviewComponent, e: Entry & { session: AgentS
 				<span class="when" title=${timesLine(s).full}>${relativeTime(s.updated)}</span>
 			</header>
 			${s.pipeline ? miniTrack(s.pipeline) : ''}
-			<div class="where">${repoChip(self, s.repoId)}${s.kind === 'task' && s.branch ? html`<span class="branch" title=${s.branch}>${s.branch}</span>` : s.kind === 'ask' ? html`<span class="branch">Question</span>` : ''}${s.cost ? html`<span>$${s.cost.toFixed(2)}</span>` : ''}</div>
+			<div class="where">${repoChip(self, s.repoId)}${s.kind === 'task' && s.branch ? html`<span class="branch" title=${s.branch}>${s.branch}</span>` : s.kind === 'orchestrate' ? html`<span class="branch">Orchestrator</span>` : s.kind === 'ask' ? html`<span class="branch">Question</span>` : ''}${s.cost ? html`<span>$${s.cost.toFixed(2)}</span>` : ''}</div>
 			${lead ? html`<p class="lead ${sum.needs ? 'needs' : running ? 'now' : ''}">${running && !sum.needs ? html`<span class="eq" aria-hidden="true"><b></b><b></b><b></b></span>` : ''}<span>${lead}</span></p>` : ''}
 			${sum.needs && sum.did ? html`<p class="did"><b>Did</b> ${sum.did}</p>` : ''}
 			${sum.asked ? html`<p class="asked"><b>Asked</b> ${sum.asked}</p>` : ''}

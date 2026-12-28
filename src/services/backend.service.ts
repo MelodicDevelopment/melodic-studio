@@ -77,6 +77,10 @@ export interface AgentRunOptions {
 	brief?: boolean;
 	/** The turn is in a worktree made for the task: Claude is told it may install the project's dependencies there. */
 	installs?: boolean;
+	/** A job's worker: none of the user's settings, only the tools given here, no way to push, and a report at the end. */
+	locked?: boolean;
+	/** The turn is an orchestrator's: it gets the tools of orchestrator.rs, answered by `orchestrator-call` events. */
+	orchestrate?: boolean;
 	/** The turn belongs to an investigation: it gets Studio's own tools for running the app and none of the user's settings. */
 	investigate?: { target: string | null };
 	/** Images that go with the message, by the names they were saved under for this session (`agentImageSave`). */
@@ -141,6 +145,13 @@ export interface RunStarted {
 	key: string;
 	port: number | null;
 	command: string;
+}
+/** An orchestrator used one of its tools (`orchestrator-call`): the window answers with `orchestratorAnswer`. `args` are Claude's: checked before use. */
+export interface OrchestratorCall {
+	key: string;
+	request: string;
+	tool: string;
+	args: Record<string, unknown>;
 }
 /** Claude wants to run something for an investigation and waits for the user's answer (`investigate-approval`). */
 export interface InvestigateApproval {
@@ -823,9 +834,16 @@ export class BackendService {
 	pipelineTestRun(id: string, cwd: string, key: string, target: string) { return this.call<PipelineTestRun>('pipeline_test_run', { id, cwd, key, target }); }
 	pipelineTestStop(key: string) { return this.call<void>('pipeline_test_stop', { key }); }
 	/** Commit everything in an agent's worktree as the user, then push its branch. */
-	pipelineCommit(id: string, cwd: string, message: string) { return this.call<PipelineCommitted>('pipeline_commit', { id, cwd, message }); }
+	pipelineCommit(id: string, cwd: string, message: string, push = true) { return this.call<PipelineCommitted>('pipeline_commit', { id, cwd, message, ...(push ? {} : { push }) }); }
+	/** Push a job's branch, which the user just approved. Refused when the worktree is no longer at `head`. */
+	pipelinePush(id: string, cwd: string, head: string) { return this.call<void>('pipeline_push', { id, cwd, head }); }
+	/** The answer to a tool call of an orchestrator's. */
+	orchestratorAnswer(request: string, ok: boolean, text: string) { return this.call<void>('orchestrator_answer', { request, ok, text }); }
+	/** The project's orchestrator rules (`.studio/orchestrator.md`), made from `seed` the first time. */
+	orchestratorRules(id: string, seed: string) { return this.call<string>('orchestrator_rules', { id, seed }); }
+	orchestratorRuleAdd(id: string, seed: string, date: string, rule: string) { return this.call<string>('orchestrator_rule_add', { id, seed, date, rule }); }
 	/** Remove a task's worktree and delete its branch, here and on the remote. */
-	pipelineClean(id: string, cwd: string, branch: string) { return this.call<PipelineCleaned>('pipeline_clean', { id, cwd, branch }); }
+	pipelineClean(id: string, cwd: string, branch: string, keepRemote = false) { return this.call<PipelineCleaned>('pipeline_clean', { id, cwd, branch, ...(keepRemote ? { keepRemote } : {}) }); }
 	/** What a task's review covers: its worktree since `base`. */
 	pipelineReviewDiff(id: string, cwd: string, base: string | null) { return this.call<ReviewDiff>('pipeline_review_diff', { id, cwd, base }); }
 	/** Ship a task as a pull request from its worktree: the one its branch has, else a new one. Empty `base`: the default branch. This publishes. */
@@ -1174,8 +1192,16 @@ const DEMO_ORIGINS: Record<string, RepoOrigin> = {
 	site: { provider: 'bitbucket', label: 'Bitbucket', owner: 'studio-team' },
 };
 
+/** The preview's worker ends with a report: the demo task's brief with the report's lines added. */
+function demoReport(event: Record<string, unknown>): Record<string, unknown> {
+	const text = JSON.stringify(event).replace(/```brief\\ntitle: ([^\\"]*)((?:(?!```).)*)/, (_all, title: string, rest: string) => `\`\`\`brief\\ntitle: ${title}\\njob: ${title}\\nstate: ${/needs: nothing/.test(rest) ? 'done' : 'needs-me'}\\ncheck: npm test -- queue: passed\\nuntested: how it sounds on a real speaker${rest}`);
+	return JSON.parse(text) as Record<string, unknown>;
+}
+
 /** Nothing persists; enough behaviour to click through every screen. */
 class DemoBackend {
+	/** The orchestrator's rules in the preview, until the page is loaded again. */
+	private demoRules: string | null = null;
 	private repos: RepoSummary[] = [
 		{ id: DEMO_ID, name: 'harmony', path: DEMO_ID, missing: false, origin: { provider: 'github', label: 'GitHub', owner: 'melodic-demo' } },
 		{ id: '/Users/demo/Source/cadence', name: 'cadence', path: '/Users/demo/Source/cadence', missing: false, origin: { provider: 'azure', label: 'Azure DevOps', owner: 'contoso/Music' } },
@@ -1630,14 +1656,21 @@ class DemoBackend {
 				const had = this.worktreeList.some((w) => w.path === args.cwd);
 				this.worktreeList = this.worktreeList.filter((w) => w.path !== args.cwd).map((w) => ({ ...w, active: had && w.active ? w.isMain : w.active }));
 				this.branchList = this.branchList.filter((b) => b.name !== args.branch && b.name !== `origin/${String(args.branch)}`);
-				return { removedTree: had, deletedBranch: true, deletedRemote: [`origin/${String(args.branch)}`], problems: [] };
+				return { removedTree: had, deletedBranch: true, deletedRemote: args.keepRemote ? [] : [`origin/${String(args.branch)}`], problems: [] };
 			}
 			case 'pipeline_commit': {
 				// The worktree is at the new commit from here on, as the real list would say: the evidence at Ship compares the two.
 				const head = Math.random().toString(16).slice(2).padEnd(40, '0');
 				this.worktreeList = this.worktreeList.map((w) => (w.path === args.cwd ? { ...w, head, changes: 0 } : w));
-				return { committed: true, head, pushed: true, pushError: null };
+				return { committed: true, head, pushed: args.push !== false, pushError: null };
 			}
+			case 'pipeline_push':
+			case 'orchestrator_answer':
+				return;
+			case 'orchestrator_rules':
+				return (this.demoRules ??= String(args.seed));
+			case 'orchestrator_rule_add':
+				return (this.demoRules = `${(this.demoRules ?? String(args.seed)).trimEnd()}\n- ${args.date}: ${args.rule}\n`);
 			case 'pipeline_review_diff':
 				return this.call('ai_review_diff', { id: args.id, scope: 'work', base: args.base });
 			case 'pipeline_pr': {
@@ -1697,7 +1730,23 @@ class DemoBackend {
 			case 'agent_start': {
 				const key = String(args.key);
 				this.pending.delete(key);
-				const say = (event: Record<string, unknown>, delay: number) => this.emit('agent-event', { key, event }, delay);
+				const locked = !!(args.options as AgentRunOptions | null)?.locked;
+				const say = (event: Record<string, unknown>, delay: number) => this.emit('agent-event', { key, event: locked ? demoReport(event) : event }, delay);
+				if ((args.options as AgentRunOptions | null)?.orchestrate) {
+					// It proposes a job for the first thing it is asked, and says where things stand otherwise.
+					const said = String(args.prompt).split('The person says:\n')[1]?.trim();
+					say({ type: 'system', subtype: 'init', session_id: 'demo-orchestrator' }, 200);
+					if (said && !/\?\s*$/.test(said)) {
+						this.emit('orchestrator-call', { key, request: `demo-call-${Date.now()}`, tool: 'start_job', args: { name: said.split(/\s+/).slice(0, 5).join(' ').slice(0, 60), kind: 'bug', problem: said, acceptance: ['The queue goes back to the first track when repeat is on'], decisions: [], where: ['src/player/queue.ts: next() picks the following track'], verification: ['A test for wrapping at the end, and one for an empty queue'] } } satisfies OrchestratorCall, 900);
+					}
+					const jobs = String(args.prompt).match(/<jobs>\n([\s\S]*?)\n<\/jobs>/)?.[1].split('\n').filter((l) => /^- .* \| /.test(l)) ?? [];
+					const needs = jobs.filter((l) => /\| needs-me \|/.test(l)).length;
+					const text = said && !/\?\s*$/.test(said) ? 'One approval: the brief for this job is ready to start.' : `${needs ? `${needs === 1 ? 'One job needs' : `${needs} jobs need`} you.` : 'Nothing needs you.'}\n\n${jobs.join('\n') || 'No jobs yet.'}`;
+					say({ type: 'assistant', message: { content: [{ type: 'text', text }] } }, 1400);
+					say({ type: 'result', subtype: 'success', is_error: false, session_id: 'demo-orchestrator', total_cost_usd: 0.02 }, 1500);
+					this.emit('agent-done', { key, ok: true, error: '' }, 1550);
+					return;
+				}
 				if ((args.options as AgentRunOptions | null)?.quick) {
 					// One-shot questions (AiService.ask): features add their own canned answers through demoAnswer().
 					const text = demoAnswer(String(args.prompt));

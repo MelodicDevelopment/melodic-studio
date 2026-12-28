@@ -20,6 +20,7 @@
 import { Injectable, Injector } from '@melodicdev/core/injection';
 import { signal, computed } from '@melodicdev/core/signals';
 import { ToastService } from '@melodicdev/components/toast';
+import { opens } from '../shared/toast-open';
 import { DialogService } from '@melodicdev/components/dialog';
 import { BackendService, asAppError, isDesktop, type AgentDone, type AgentEvent, type AgentMode, type InvestigateApproval, type InvestigateProgress, type InvestigateStarted, type PrState, type RunTarget, type Worktree, type WorktreeDiff } from './backend.service';
 import { RepoStore } from './repo.store';
@@ -37,7 +38,8 @@ import { changesSince, languageOf } from './lsp/protocol';
 import { leftoverRecording } from '../shared/replay';
 import type { SpottedError } from '../shared/error-spotting';
 import { parseBrief, plainSummary, summaryOf, type Brief, type Summary } from '../shared/brief';
-import { statusOf, type Pipeline } from '../shared/pipeline';
+import { STEP_LABELS, statusOf, type Pipeline } from '../shared/pipeline';
+import { jobState, type Job, type JobFacts, type JobState, type Orchestration } from '../shared/job';
 
 export { plainSummary };
 
@@ -54,9 +56,11 @@ export interface AgentItem {
 	about?: string;
 	/** For a reply that ended a task's turn: the brief taken out of it (`shared/brief.ts`). */
 	brief?: Brief;
+	/** For a message the user did not type: Melodic Studio telling an orchestrator what happened, or an orchestrator passing something on to a worker. */
+	from?: 'studio' | 'orchestrator';
 }
 
-export type AgentKind = 'task' | 'ask' | 'investigate';
+export type AgentKind = 'task' | 'ask' | 'investigate' | 'orchestrate';
 /** What an `ask` session may look at: the files, or the files and the git history. */
 export type AskScope = 'code' | 'history';
 /** How a session stands, for lists that show many at once. */
@@ -116,6 +120,10 @@ export interface AgentSession {
 	tookOver?: Pipeline | null;
 	/** The task as the user wrote it, for a pipeline's later steps. */
 	task?: string;
+	/** Set on a job's worker: the brief it started from and its last report (`shared/job.ts`). */
+	job?: Job | null;
+	/** Set on an orchestrator: its cards, what waits to be sent to it. */
+	orchestration?: Orchestration | null;
 }
 
 /** The language servers' verdict on what a task changed; see `CheckResult`. `problems` hold compiler output: text only. */
@@ -232,6 +240,8 @@ export interface NewTask {
 	images?: Attachment[];
 	/** Run it as a pipeline (one attempt, in its own worktree). The first turn is then the pipeline's, not the task as written. */
 	pipeline?: Pipeline;
+	/** Start it in this repository instead of the one on screen, and leave the window where it is. */
+	quietly?: { repoId: string; job: Job };
 }
 
 /** A link in an agent's answer: a place in a file, a commit, or a web address. */
@@ -261,6 +271,9 @@ export const ASK_TOOLS: Record<AskScope, string[]> = {
 	history: ['Read', 'Grep', 'Glob', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git diff:*)', 'Bash(git blame:*)'],
 };
 
+/** The built-in tools a job's worker can see while it changes code. Its commands are held to `INSTALL_RULES`. */
+const WORKER_TOOLS = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
+
 export const STATE_LABELS: Record<AgentState, string> = { working: 'Working', failed: 'Failed', review: 'Needs review', stopped: 'Stopped', finished: 'Finished' };
 
 export function stateOf(s: AgentSession): AgentState {
@@ -278,6 +291,9 @@ export function stateOf(s: AgentSession): AgentState {
 	}
 	if (s.status === 'running') {
 		return 'working';
+	}
+	if (s.orchestration?.cards.some((c) => c.state === 'waiting')) {
+		return 'review';
 	}
 	if (s.status === 'failed') {
 		return 'failed';
@@ -362,18 +378,47 @@ export function nameOf(s: AgentSession): string {
 	return s.name || s.title;
 }
 
+/** Where a job stands, from its worker's session. */
+export function jobStateOf(s: AgentSession): JobState {
+	const state = stateOf(s);
+	return jobState({ working: state === 'working', begun: !!s.sessionId, open: state !== 'finished', pipeline: s.pipeline ?? null, report: s.job?.report ?? null });
+}
+
+/** A job as its orchestrator is told of it. */
+export function jobFacts(s: AgentSession): JobFacts {
+	const p = s.pipeline ?? s.tookOver ?? null;
+	const sum = summary(s);
+	const found = p?.findings ?? [];
+	return {
+		name: s.job?.brief.name ?? nameOf(s),
+		state: jobStateOf(s),
+		waiting: sum.needs ?? sum.now ?? '',
+		step: !p ? 'none' : s.pipeline ? (p.step === 'done' ? 'Done' : STEP_LABELS[p.step]) : 'taken over by the person',
+		branch: s.branch,
+		report: s.job?.report ?? null,
+		tests: p?.tests?.summary ?? '',
+		review: p?.checked?.review ? (found.length ? found.map((f) => `${f.severity}: ${f.title}`).join('; ') : 'nothing found') : p?.kind === 'quick' ? 'not done: a quick fix has no review' : '',
+		pushed: p?.pr ? `pull request #${p.pr.id}` : p?.pushed ?? 'nothing pushed',
+	};
+}
+
 /** Where a session stands in three lines (asked, did or doing now, needs), for lists that show many at once. */
 export function summary(s: AgentSession): Summary {
 	const approval = s.investigation?.approval;
 	const p = s.pipeline;
 	if (p) {
 		// A task's pipeline says where it stands; the brief only adds what the last turn did, and the plan's choices.
-		const base = summaryOf({ kind: s.kind, running: s.status === 'running', failed: false, stopped: false, review: false, unread: false, isolated: s.isolated, approval: null, brief: s.brief, items: s.items });
+		const base = summaryOf({ kind: 'task', running: s.status === 'running', failed: false, stopped: false, review: false, unread: false, isolated: s.isolated, approval: null, brief: s.brief, items: s.items });
 		const working = stateOf(s) === 'working';
 		return { asked: s.task || base.asked, now: working ? statusOf(p, s.status === 'running') : null, did: base.did, needs: p.waiting ? (p.note ?? 'Needs you') : null, choices: p.reason === 'approve' ? (s.brief?.choices ?? []) : [] };
 	}
+	if (s.kind === 'orchestrate') {
+		const cards = s.orchestration?.cards.filter((c) => c.state === 'waiting') ?? [];
+		const base = summaryOf({ kind: 'ask', running: s.status === 'running', failed: s.status === 'failed', stopped: s.stopped, review: false, unread: s.unread, isolated: false, approval: null, brief: null, items: s.items });
+		return cards.length && !base.now ? { ...base, needs: cards.length === 1 ? `Your approval: ${cards[0].job}` : `${cards.length} approvals`, choices: [] } : base;
+	}
 	return summaryOf({
-		kind: s.kind,
+		kind: s.kind as Exclude<AgentKind, 'orchestrate'>,
 		running: s.status === 'running',
 		failed: s.status === 'failed',
 		stopped: s.stopped,
@@ -464,6 +509,8 @@ function revive(saved: unknown[]): AgentSession[] {
 				investigation: s.investigation ? { ...s.investigation, approval: null, checking: false, tab: null } : null,
 				// Nor a step of a pipeline: it waits for the user to carry on.
 				pipeline: s.pipeline ? reviveDuring(s.pipeline) : null,
+				// A card that was being carried out may or may not have been: the user looks, nothing is done again by itself.
+				...(s.orchestration ? { orchestration: { ...s.orchestration, cards: s.orchestration.cards.map((c) => (c.state === 'doing' ? { ...c, state: 'failed' as const, result: 'Melodic Studio closed while this was being done. Look before you ask for it again.' } : c)) } } : {}),
 			}));
 	} catch {
 		return [];
@@ -724,6 +771,10 @@ export class AgentsStore {
 				continue;
 			}
 			const tree = trees.find((w) => samePath(w.path, s.cwd));
+			// A job is never done on a guess: a worktree with no commit of its own counts as landed, and one that is gone says nothing.
+			if (s.job && (!tree || tree.head === s.base)) {
+				continue;
+			}
 			if (!tree || (tree.changes === 0 && tree.landed)) {
 				this.update(s.id, (x) => ({ ...settledOf(x), pipeline: x.pipeline ? { ...x.pipeline, step: 'done', waiting: false, note: null, steps: { ...x.pipeline.steps, ship: { ...x.pipeline.steps.ship, state: 'done', summary: tree ? 'Its work is in the main branch.' : 'Its worktree was removed.' } } } : null }), false);
 				// Its commits are in the main branch (a pull request merged on the host): what is left of it goes.
@@ -867,6 +918,29 @@ export class AgentsStore {
 	get(id: string): AgentSession | null {
 		return this.find(id);
 	}
+
+	/** Change what an orchestrator or a job keeps on its session. `touch` false leaves "how long ago" alone. */
+	amend(id: string, change: (s: AgentSession) => AgentSession, touch = false): void {
+		this.update(id, change, touch);
+	}
+
+	/**
+	 * The project's orchestrator, made when there is none: one per repository, in the main checkout, which it can
+	 * only read. Making it asks nothing of Claude; that starts with the first message.
+	 */
+	orchestrator(repoId: string): AgentSession | null {
+		const known = this.sessions().find((s) => s.kind === 'orchestrate' && s.repoId === repoId);
+		const repo = this.repos.app()?.repos.find((r) => r.id === repoId);
+		if (known || !repo) {
+			return known ?? null;
+		}
+		const made = this.newSession(repoId, 'Orchestrator', repo.path, null, { kind: 'orchestrate', mode: 'default', orchestration: { cards: [], queue: [], rules: null } });
+		this.save([...this.sessions(), made]);
+		return made;
+	}
+
+	/** Turns what is typed to an orchestrator into what it is sent: its rules, the jobs as they stand, then the message (`OrchestratorStore`). */
+	orchestratorWire: ((id: string, text: string) => Promise<string>) | null = null;
 
 	/**
 	 * The new list of sessions. Whatever differs from the old one is written to its file: at once
@@ -1056,7 +1130,7 @@ export class AgentsStore {
 				}
 			}
 			if (items.length) {
-				this.update(key, (s) => ({ ...s, items: [...s.items, ...items], ...(brief ? { brief, name: s.name || brief.title || null } : {}) }));
+				this.update(key, (s) => ({ ...s, items: [...s.items, ...items], ...(brief ? { brief, name: s.name || brief.title || null, ...(s.job && brief.report ? { job: { ...s.job, report: { ...brief.report, did: brief.did, needs: brief.needs } } } : {}) } : {}) }));
 			}
 			return;
 		}
@@ -1077,12 +1151,14 @@ export class AgentsStore {
 			return;
 		}
 		const stopped = session.status !== 'running';
-		const watching = this.watching(session);
+		// Told of a job by Studio, the orchestrator answers in its transcript; the job says itself when it needs the user.
+		const relayed = ok && session.kind === 'orchestrate' && [...session.items].reverse().find((i) => i.kind === 'user')?.from === 'studio';
+		const watching = this.watching(session) || relayed;
 		this.update(key, (s) => ({
 			...s,
 			status: ok || stopped ? 'idle' : 'failed',
 			items: !ok && !stopped ? [...s.items, { kind: 'error', text: error || 'Claude Code exited with an error.' }] : s.items,
-			unread: !stopped && !watching,
+			unread: relayed ? s.unread : !stopped && !watching,
 			// A plan changes nothing, and neither does a question.
 			review: s.review || (ok && !stopped && s.kind === 'task' && s.mode !== 'plan' && !s.pipeline),
 		}));
@@ -1115,12 +1191,12 @@ export class AgentsStore {
 		const repo = this.repos.app()?.repos.find((r) => r.id === s.repoId);
 		const where = repo && repo.id !== this.repos.repo()?.id ? ` · ${repo.name}` : '';
 		const what = s.group ? `${nameOf(s)} (attempt ${s.attempt})` : nameOf(s);
-		this.toast.show({
+		opens(this.toast.show({
 			variant: ok ? 'success' : 'error',
-			title: ok ? (s.kind === 'ask' ? 'Answer ready' : s.kind === 'investigate' ? (s.investigation?.report?.found ? 'Cause found' : 'Investigation finished') : 'Agent finished') + where : `${s.kind === 'investigate' ? 'Investigation' : 'Agent'} failed${where}`,
-			message: ok ? what : `${what}: ${lastSaid(s).slice(0, 160)}`,
+			title: ok ? (s.kind === 'orchestrate' ? 'The orchestrator has news' : s.kind === 'ask' ? 'Answer ready' : s.kind === 'investigate' ? (s.investigation?.report?.found ? 'Cause found' : 'Investigation finished') : 'Agent finished') + where : `${s.kind === 'investigate' ? 'Investigation' : 'Agent'} failed${where}`,
+			message: ok ? (s.kind === 'orchestrate' ? summary(s).did || what : what) : `${what}: ${lastSaid(s).slice(0, 160)}`,
 			duration: 9000,
-		});
+		}), () => this.open(s.id));
 	}
 
 	// ---- sessions -----------------------------------------------------------
@@ -1220,10 +1296,16 @@ export class AgentsStore {
 	 * as one group to compare afterwards.
 	 */
 	async start(task: NewTask): Promise<boolean> {
-		const repo = this.repos.repo();
+		return (await this.begin(task)).length > 0;
+	}
+
+	/** `start`, answering the ids of the sessions it made: none when it could not. */
+	async begin(task: NewTask): Promise<string[]> {
+		const quietly = task.quietly;
+		const repo = quietly ? (this.repos.app()?.repos.find((r) => r.id === quietly.repoId) ?? null) : this.repos.repo();
 		const prompt = task.task.trim();
-		if (!repo || !prompt || this.busy()) {
-			return false;
+		if (!repo || !prompt || this.busy() || (quietly && !task.branch.trim())) {
+			return [];
 		}
 		this.busy.set(true);
 		try {
@@ -1258,10 +1340,12 @@ export class AgentsStore {
 				made.push({ cwd: repo.worktree ?? repo.path, branch: this.repos.status()?.branch ?? null, base: this.repos.status()?.head ?? null });
 			}
 			const group = made.length > 1 ? crypto.randomUUID() : null;
-			const sessions = made.map((m, i) => this.newSession(repo.id, prompt, m.cwd, m.branch, { isolated: !!branch, mode: task.mode, base: m.base, group, attempt: i + 1, pipeline: task.pipeline ?? null, task: prompt }));
+			const sessions = made.map((m, i) => this.newSession(repo.id, prompt, m.cwd, m.branch, { isolated: !!branch, mode: task.mode, base: m.base, group, attempt: i + 1, pipeline: task.pipeline ?? null, task: prompt, ...(quietly ? { job: quietly.job, name: quietly.job.brief.name } : {}) }));
 			this.save([...this.sessions(), ...sessions]);
-			this.select(sessions[0].id);
-			this.comparing.set(group);
+			if (!quietly) {
+				this.select(sessions[0].id);
+				this.comparing.set(group);
+			}
 			if (!task.pipeline) {
 				await Promise.all(sessions.map((s) => this.send(s.id, prompt, { images: task.images })));
 			}
@@ -1269,10 +1353,10 @@ export class AgentsStore {
 				await this.loadWorktrees();
 				await this.repos.loadBranches(); // the new branches belong in the toolbar's list
 			}
-			return true;
+			return sessions.map((s) => s.id);
 		} catch (e) {
 			this.fail(e);
-			return false;
+			return [];
 		} finally {
 			this.busy.set(false);
 		}
@@ -1425,7 +1509,7 @@ export class AgentsStore {
 	 * `images` (and any other files among them) go with the message: they are saved in the session's folder first,
 	 * and the native side reads the images there and tells Claude where the files are.
 	 */
-	async send(id: string, prompt: string, options: { shown?: string; raw?: boolean; images?: Attachment[]; turn?: { mode?: AgentMode; tools?: string[]; builtin?: string[]; model?: string } } = {}): Promise<void> {
+	async send(id: string, prompt: string, options: { shown?: string; raw?: boolean; from?: AgentItem['from']; images?: Attachment[]; turn?: { mode?: AgentMode; tools?: string[]; builtin?: string[]; model?: string } } = {}): Promise<void> {
 		const session = this.find(id);
 		const text = prompt.trim();
 		const attached = options.images ?? [];
@@ -1439,10 +1523,10 @@ export class AgentsStore {
 		// What the native side is told of this message's attachments (`RunOptions` in agent.rs).
 		const carried = { images: names, ...(files.length ? { files: files.map(({ name, label }) => ({ name, label })) } : {}) };
 		const model = options.turn?.model ? { model: options.turn.model } : session.model ? { model: session.model } : {};
-		const sent: AgentItem = { kind: 'user', text: options.shown ?? text, ...(names.length ? { images: names } : {}), ...(files.length ? { files: files.map(({ name, label, size }) => ({ name, label, size })) } : {}) };
+		const sent: AgentItem = { kind: 'user', text: options.shown ?? text, ...(options.from ? { from: options.from } : {}), ...(names.length ? { images: names } : {}), ...(files.length ? { files: files.map(({ name, label, size }) => ({ name, label, size })) } : {}) };
 		// What the language servers said is about the files as they were; the turn changes them. A review still reading them stops.
 		this._reviews.get(id)?.run?.cancel();
-		this.update(id, (s) => ({ ...s, status: 'running', stopped: false, unread: false, check: null, workReview: s.workReview?.state === 'done' ? s.workReview : null, brief: null, items: [...s.items, sent] }));
+		this.update(id, (s) => ({ ...s, status: 'running', stopped: false, unread: options.from === 'studio' && s.unread, check: null, workReview: s.workReview?.state === 'done' ? s.workReview : null, brief: null, items: [...s.items, sent] }));
 		this._live.add(id);
 		try {
 			for (const image of images) {
@@ -1465,6 +1549,15 @@ export class AgentsStore {
 				// The rules of the session go in once; after that Claude Code's own session remembers them.
 				const wire = session.sessionId ? text : askPrompt(scopeOf(session), text);
 				await this.backend.agentStart(session.repoId, session.cwd, id, wire, 'default', session.sessionId, { tools: rules, builtin: toolNames(rules), lean: true, ...carried, ...model });
+			} else if (session.kind === 'orchestrate') {
+				const wire = options.raw || !this.orchestratorWire ? text : await this.orchestratorWire(id, text);
+				await this.backend.agentStart(session.repoId, session.cwd, id, wire, 'default', session.sessionId, { tools: ASK_TOOLS.code, builtin: ASK_TOOLS.code, orchestrate: true, ...carried, ...model });
+			} else if (session.job && session.pipeline) {
+				// A job's worker: exactly these tools, none of the user's settings, no way to push, and a report at the end.
+				const turn = options.turn ?? {};
+				const mode = turn.mode ?? session.mode;
+				const limits = turn.builtin ? { tools: turn.tools ?? turn.builtin, builtin: turn.builtin } : { tools: INSTALL_RULES, builtin: WORKER_TOOLS, installs: true };
+				await this.backend.agentStart(session.repoId, session.cwd, id, text, mode === 'bypassPermissions' ? 'acceptEdits' : mode, session.sessionId, { brief: true, locked: true, ...carried, ...limits, ...model });
 			} else {
 				// A task ends each turn with a brief (BRIEF_RULES in agent.rs), which lists show instead of the reply.
 				const turn = options.turn ?? {};
@@ -1690,7 +1783,7 @@ export class AgentsStore {
 	}
 
 	/** A branch name nothing uses yet: `investigate/x`, `investigate/x-2`, ... */
-	private freeBranch(wanted: string, trees: Worktree[]): string {
+	freeBranch(wanted: string, trees: Worktree[]): string {
 		const taken = new Set([...this.repos.branches().filter((b) => !b.isRemote).map((b) => b.name), ...trees.map((w) => w.branch ?? '')]);
 		for (let n = 1; n < 50; n++) {
 			const name = n === 1 ? wanted : `${wanted}-${n}`;
@@ -1813,7 +1906,7 @@ export class AgentsStore {
 		if (!this.watching(s)) {
 			this.update(s.id, (x) => ({ ...x, unread: true }), false);
 			const repo = this.repos.app()?.repos.find((r) => r.id === s.repoId);
-			this.toast.show({ variant: 'info', title: `Claude is waiting for your OK${repo && repo.id !== this.repos.repo()?.id ? ` · ${repo.name}` : ''}`, message: s.title, duration: 9000 });
+			opens(this.toast.show({ variant: 'info', title: `Claude is waiting for your OK${repo && repo.id !== this.repos.repo()?.id ? ` · ${repo.name}` : ''}`, message: s.title, duration: 9000 }), () => this.open(s.id));
 		}
 	}
 
@@ -2102,7 +2195,7 @@ export class AgentsStore {
 			this.update(id, (s) => ({ ...s, workReview: { ...reading, state: 'done', summary: review.summary, findings: review.findings, at: Date.now(), cost, silent: silentPasses(review.passes), checked: review.checked } }), false);
 			const bugs = review.findings.filter((f) => f.severity === 'bug').length;
 			if (bugs && !this.watching(this.find(id) ?? session)) {
-				this.toast.show({ variant: 'warning', title: `The review found ${bugs === 1 ? 'a bug' : `${bugs} bugs`} in ${nameOf(session)}`, message: review.findings.find((f) => f.severity === 'bug')?.title ?? '', duration: 9000 });
+				opens(this.toast.show({ variant: 'warning', title: `The review found ${bugs === 1 ? 'a bug' : `${bugs} bugs`} in ${nameOf(session)}`, message: review.findings.find((f) => f.severity === 'bug')?.title ?? '', duration: 9000 }), () => this.open(session.id));
 			}
 		} catch (e) {
 			// Stopped by a new turn says nothing; anything else is said where the review would have been.

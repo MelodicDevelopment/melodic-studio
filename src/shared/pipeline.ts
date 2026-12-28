@@ -206,7 +206,7 @@ export function loopWords(p: Pipeline): string {
 	if (p.step === 'fix' || p.fixes) {
 		return `Fix ${Math.max(1, p.fixes)} of ${p.allowedFixes} · after ${p.allowedFixes} it asks you`;
 	}
-	return 'Code → Review → Test → Fix until every test passes · after 3 fixes it asks you';
+	return `Code → Review → Test → Fix until every test passes · after ${p.allowedFixes} fixes it asks you`;
 }
 
 function count(text: string, re: RegExp): number | null {

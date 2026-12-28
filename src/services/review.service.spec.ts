@@ -73,7 +73,7 @@ describe('who reads a change', () => {
 		for (const c of calls) {
 			expect(c.args.cwd).toBe('/work/tree');
 			expect(c.args.mode).toBe('default');
-			expect(c.args.options).toEqual({ tools: ['Read', 'Grep', 'Glob'], model: 'opus', quick: true });
+			expect(c.args.options).toEqual({ tools: ['Read', 'Grep', 'Glob'], builtin: ['Read', 'Grep', 'Glob'], model: 'opus', quick: true });
 			expect(prompt(c)).toContain('1 +new');
 		}
 	});

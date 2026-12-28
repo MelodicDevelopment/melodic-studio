@@ -122,8 +122,9 @@ export class AiService {
 					}
 					this._pending.set(key, { text: '', final: null, error: null, onText: options.onText, onCost: options.onCost, resolve, reject });
 					const tools = options.tools ?? [];
-					// With tools named, `default` mode lets exactly those run and refuses the rest.
-					return this.backend.agentStart(repo.id, repo.worktree || repo.path, key, options.prompt, 'default', null, { tools, model: options.model ?? 'haiku', quick: true });
+					// With tools named, those are all Claude can see (`builtin`), so the user's own allow rules cannot make
+					// a reviewer more than a reader, and `default` mode lets exactly those run.
+					return this.backend.agentStart(repo.id, repo.worktree || repo.path, key, options.prompt, 'default', null, { tools, ...(tools.length ? { builtin: [...new Set(tools.map((t) => t.replace(/\(.*$/, '')))] } : {}), model: options.model ?? 'haiku', quick: true });
 				})
 				.catch((e) => {
 					this._pending.delete(key);

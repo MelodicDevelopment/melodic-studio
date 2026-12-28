@@ -162,7 +162,7 @@ pub struct Started {
     pub replay: u32,
 }
 
-fn secret() -> String {
+pub(crate) fn secret() -> String {
     (0..2).map(|_| format!("{:016x}", RandomState::new().build_hasher().finish())).collect()
 }
 
@@ -250,9 +250,14 @@ fn replay_dir(checkout: &Path) -> PathBuf {
     checkout.join(".studio").join("replay")
 }
 
-/// Keep `.studio/` out of git in this repository (its worktrees share `info/exclude`), and make the recording folder.
+/// Make the recording folder, out of git's sight.
 pub fn prepare_checkout(checkout: &Path) -> Result<()> {
     std::fs::create_dir_all(replay_dir(checkout))?;
+    exclude_studio(checkout)
+}
+
+/// Keep `.studio/` out of git in this repository (its worktrees share `info/exclude`).
+pub(crate) fn exclude_studio(checkout: &Path) -> Result<()> {
     let git = Git::at(checkout);
     let listed = git.run(&["rev-parse", "--git-path", "info/exclude"])?;
     let listed = listed.trim();
@@ -594,7 +599,7 @@ struct Tool<'a> {
     session: Arc<Session>,
 }
 
-type ToolResult = std::result::Result<String, String>;
+pub(crate) type ToolResult = std::result::Result<String, String>;
 
 fn text_arg<'v>(args: &'v Value, name: &str) -> Option<&'v str> {
     args.get(name).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
@@ -784,8 +789,8 @@ impl Tool<'_> {
 
 // ---- the MCP server ---------------------------------------------------------------
 
-/// The answer to one JSON-RPC message, or None for a notification. `call` runs a tool.
-fn respond(message: &Value, call: impl FnOnce(&str, &Value) -> ToolResult) -> Option<Value> {
+/// The answer to one JSON-RPC message, or None for a notification. `tools` lists what there is; `call` runs one.
+pub(crate) fn respond(message: &Value, tools: fn() -> Value, call: impl FnOnce(&str, &Value) -> ToolResult) -> Option<Value> {
     let id = message.get("id").filter(|id| !id.is_null())?.clone();
     let result = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     match message.get("method").and_then(|m| m.as_str()).unwrap_or("") {
@@ -794,7 +799,7 @@ fn respond(message: &Value, call: impl FnOnce(&str, &Value) -> ToolResult) -> Op
             result(json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "serverInfo": { "name": "melodic-studio", "version": env!("CARGO_PKG_VERSION") } }))
         }
         "ping" => result(json!({})),
-        "tools/list" => result(json!({ "tools": tool_list() })),
+        "tools/list" => result(json!({ "tools": tools() })),
         "tools/call" => {
             let name = message.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
             let args = message.pointer("/params/arguments").cloned().unwrap_or(json!({}));
@@ -808,7 +813,7 @@ fn respond(message: &Value, call: impl FnOnce(&str, &Value) -> ToolResult) -> Op
     }
 }
 
-fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
+pub(crate) fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     let _ = stream.flush();
 }
@@ -827,7 +832,7 @@ fn serve(app: tauri::AppHandle, stream: TcpStream, token: &str) {
         return write_response(&mut stream, "404 Not Found", "{}");
     };
     let tool = Tool { app: &app, session };
-    match respond(&message, |name, args| tool.call(name, args)) {
+    match respond(&message, tool_list, |name, args| tool.call(name, args)) {
         Some(reply) => write_response(&mut stream, "200 OK", &reply.to_string()),
         None => write_response(&mut stream, "202 Accepted", ""),
     }
@@ -1029,16 +1034,16 @@ mod tests {
     #[test]
     fn speaks_enough_mcp_for_claude_code() {
         let never = |_: &str, _: &Value| -> ToolResult { panic!("no tool is called here") };
-        let init = respond(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-11-25", "capabilities": {} } }), never).unwrap();
+        let init = respond(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-11-25", "capabilities": {} } }), tool_list, never).unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
         assert!(init["result"]["capabilities"]["tools"].is_object());
-        assert!(respond(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), never).is_none(), "a notification gets no answer");
+        assert!(respond(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), tool_list, never).is_none(), "a notification gets no answer");
         // Claude Code probes for a method we do not have before it initialises.
-        let probe = respond(&json!({ "jsonrpc": "2.0", "id": "server-discover-probe-1", "method": "server/discover" }), never).unwrap();
+        let probe = respond(&json!({ "jsonrpc": "2.0", "id": "server-discover-probe-1", "method": "server/discover" }), tool_list, never).unwrap();
         assert_eq!(probe["error"]["code"], -32601);
         assert_eq!(probe["id"], "server-discover-probe-1");
 
-        let list = respond(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), never).unwrap();
+        let list = respond(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), tool_list, never).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["progress", "run_target", "http_request", "run_tests", "target_output", "remove_recording_file", "stop_target"]);
         for tool in list["result"]["tools"].as_array().unwrap() {
@@ -1059,15 +1064,15 @@ mod tests {
             }
         };
         let call = |name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args, "_meta": { "progressToken": 2 } } });
-        let ok = respond(&call("run_target", json!({ "touches": "Nothing." })), fake).unwrap();
+        let ok = respond(&call("run_target", json!({ "touches": "Nothing." })), tool_list, fake).unwrap();
         assert_eq!(ok["id"], 7);
         assert_eq!(ok["result"]["isError"], false);
         assert_eq!(ok["result"]["content"][0]["text"], "https is running and accepts connections on port 7251.");
-        let denied = respond(&call("http_request", json!({ "method": "POST", "path": "/api/orders" })), fake).unwrap();
+        let denied = respond(&call("http_request", json!({ "method": "POST", "path": "/api/orders" })), tool_list, fake).unwrap();
         assert_eq!(denied["result"]["isError"], true);
         assert_eq!(denied["result"]["content"][0]["type"], "text");
         // No arguments at all is an empty object, not a failure.
-        let bare = respond(&json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "stop_target" } }), fake).unwrap();
+        let bare = respond(&json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "stop_target" } }), tool_list, fake).unwrap();
         assert_eq!(bare["result"]["isError"], true);
         assert_eq!(*asked.borrow(), [r#"run_target {"touches":"Nothing."}"#, r#"http_request {"method":"POST","path":"/api/orders"}"#, "stop_target {}"]);
     }
@@ -1082,7 +1087,7 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 match read_request(&stream).and_then(|(path, body)| path.starts_with("/mcp/tok/").then_some(body)) {
                     Some(body) => {
-                        let reply = respond(&serde_json::from_slice(&body).unwrap(), |_, _| Ok("fine".into())).unwrap();
+                        let reply = respond(&serde_json::from_slice(&body).unwrap(), tool_list, |_, _| Ok("fine".into())).unwrap();
                         write_response(&mut stream, "200 OK", &reply.to_string());
                     }
                     None => write_response(&mut stream, "404 Not Found", "{}"),

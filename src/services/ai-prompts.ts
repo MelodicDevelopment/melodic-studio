@@ -1378,13 +1378,16 @@ export const INSTALL_RULES = ['Bash(npm ci:*)', 'Bash(npm install:*)', 'Bash(pnp
 export const PLAN_TOOLS = ['Read', 'Grep', 'Glob'];
 
 /** The first turn of a task: a plan, nothing changed. The first line is the tag the browser preview's demo backend recognises. */
-export function pipelinePlanPrompt(task: string, kind: string): string {
+/** Said in place of "commits and pushes" to a job's worker, whose work stays on this machine until the user approves a push. */
+const commits = (local: boolean): string => (local ? 'commits (locally: nothing is pushed)' : 'commits and pushes');
+
+export function pipelinePlanPrompt(task: string, kind: string, local = false): string {
 	return `[pipeline-plan]
 Plan the task below. This turn is for planning only: you can read and search the code (Read, Grep, Glob) and nothing else, so do not try to change anything.
 
 ${KIND_NOTES[kind] ?? ''}
 
-How this works: once the person approves your plan, you carry it out in this same session, in this checkout, which is a git worktree on its own branch. After that, Melodic Studio commits and pushes your work, has it reviewed, runs the project's tests, and sends you back what fails.
+How this works: once the person approves your plan, you carry it out in this same session, in this checkout, which is a git worktree on its own branch. After that, Melodic Studio ${commits(local)} your work, has it reviewed, runs the project's tests, and sends you back what fails.
 
 Your reply is the plan, short enough to read in a minute:
 - one sentence on the approach;
@@ -1406,10 +1409,10 @@ Do not report behaviour the task asked for as a problem, even when it changes wh
 }
 
 /** The plan is approved: build it. `answer` is what the person said to the plan's question, if anything. */
-export function pipelineCodePrompt(answer: string, quick: { task: string; kind: string } | null = null): string {
+export function pipelineCodePrompt(answer: string, quick: { task: string; kind: string } | null = null, local = false): string {
 	const rules = `Rules for this step:
 - Work only in this checkout. Add or update tests so that what you built is covered.
-- Do not commit, push, or switch branches: Melodic Studio commits and pushes your work as soon as this step ends, then reviews it and runs the tests. You will hear back about anything that fails.
+- Do not commit, push, or switch branches: Melodic Studio ${commits(local)} your work as soon as this step ends, then reviews it and runs the tests. You will hear back about anything that fails.
 - Do not try to run the test suite yourself: Studio runs it next, every test script of the project, in this checkout. It is a new worktree, so before you end this step make sure what those tests need is installed: where a folder with a test script has no installed dependencies (a \`package.json\` with no \`node_modules\` beside it or above it, a \`composer.json\` with no \`vendor\`), install them as the project does (\`npm ci --prefix <folder>\`). That is allowed here and needs no asking.
 - End with the brief as always: \`did:\` is what you built, in one sentence, and becomes the commit message.`;
 	if (quick) {

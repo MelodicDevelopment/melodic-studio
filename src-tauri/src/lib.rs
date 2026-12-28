@@ -12,6 +12,7 @@ mod history;
 mod git;
 mod init;
 mod investigate;
+mod orchestrator;
 mod host_cli;
 mod host_ops;
 mod lsp;
@@ -87,6 +88,8 @@ pub fn run() {
             conversation::clean(app.handle());
             app.manage(run::Runs::default());
             app.manage(investigate::Investigations::default());
+            app.manage(orchestrator::Orchestrators::default());
+            orchestrator::clean(app.handle());
             app.manage(std::sync::Arc::new(pipeline::Tests::default()));
             investigate::clean(app.handle());
             Ok(())
@@ -187,10 +190,14 @@ pub fn run() {
             investigate::investigate_answer,
             investigate::investigate_close,
             investigate::investigate_commit,
+            orchestrator::orchestrator_answer,
+            orchestrator::orchestrator_rules,
+            orchestrator::orchestrator_rule_add,
             pipeline::pipeline_tests,
             pipeline::pipeline_test_run,
             pipeline::pipeline_test_stop,
             pipeline::pipeline_commit,
+            pipeline::pipeline_push,
             pipeline::pipeline_review_diff,
             pipeline::pipeline_clean,
             pipeline::pipeline_pr,

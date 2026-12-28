@@ -2,6 +2,7 @@ import { MelodicComponent } from '@melodicdev/core/components';
 import { Service } from '@melodicdev/core/injection';
 import { html, css, repeat } from '@melodicdev/core/template';
 import { PipelineStore } from '../../services/pipeline.store';
+import { orchestrators } from '../../services/orchestrator.store';
 import { AgentsStore, nameOf, plainSummary, scopeOf, stateOf, summary, type AgentSession } from '../../services/agents.store';
 import { RepoStore } from '../../services/repo.store';
 import { WorkspaceStore, type Conversation } from '../../services/workspace.store';
@@ -365,6 +366,7 @@ export class ClaudeControlComponent {
 		void this.agents.init();
 		// Tasks run their steps whether or not anything shows them.
 		this._pipelines.init();
+		orchestrators().init();
 		window.addEventListener('keydown', this.onKey, true);
 	}
 

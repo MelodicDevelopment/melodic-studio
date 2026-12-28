@@ -18,6 +18,7 @@
 import { Injectable, Injector } from '@melodicdev/core/injection';
 import { computed, signal } from '@melodicdev/core/signals';
 import { ToastService } from '@melodicdev/components/toast';
+import { opens } from '../shared/toast-open';
 import { BackendService, type ClaudeHook, type ClaudeSession } from './backend.service';
 import { RepoStore } from './repo.store';
 import { SetupStore } from './setup.store';
@@ -1005,12 +1006,12 @@ export class WorkspaceStore {
 		const repo = this.repos.app()?.repos.find((r) => r.id === conv.repoId);
 		const where = repo && repo.id !== this.repos.repo()?.id ? ` · ${repo.name}` : '';
 		const waiting = conv.state === 'waiting';
-		this.toast.show({
+		opens(this.toast.show({
 			variant: waiting ? 'warning' : 'success',
 			title: (waiting ? 'Claude needs you' : 'Claude finished') + where,
 			message: `${conv.title}: ${(waiting ? conv.waitingFor : conv.lastSaid)?.slice(0, 160) ?? ''}`,
 			duration: 9000,
-		});
+		}), () => this.open(conv.id));
 	}
 
 	/** What is on screen has been seen. */

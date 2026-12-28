@@ -7,6 +7,8 @@ import { Injector } from '@melodicdev/core/injection';
 import { BackendService } from '../services/backend.service';
 import { RepoStore } from '../services/repo.store';
 import { AgentsStore } from '../services/agents.store';
+import { PipelineStore } from '../services/pipeline.store';
+import { OrchestratorStore } from '../services/orchestrator.store';
 import { ExplorerStore } from '../services/explorer.store';
 import { AiService } from '../services/ai.service';
 import { LspService } from '../services/lsp.service';
@@ -41,6 +43,12 @@ function q(path: string): Element | null {
 	},
 	get agents() {
 		return Injector.get(AgentsStore);
+	},
+	get pipelines() {
+		return Injector.get(PipelineStore);
+	},
+	get orchestrators() {
+		return Injector.get(OrchestratorStore);
 	},
 	get explorer() {
 		return Injector.get(ExplorerStore);
