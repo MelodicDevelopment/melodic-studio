@@ -14,6 +14,11 @@ import { CONV_STATE_LABELS } from '../workspace/conversation-state';
 import { convAgentState, stateStyles, timesLine } from './agent-state';
 import { lastLinks } from '../../shared/links';
 import { linkButtons } from './link-buttons';
+import { mapNodes } from './map-graph';
+import { OrchestratorStore } from '../../services/orchestrator.store';
+import type { MapNode } from '../../shared/agent-map';
+
+type View = 'list' | 'board' | 'map';
 
 /** One card or row: an agent session or a Claude conversation, with where it stands. */
 type Entry = { bucket: Bucket; at: number; key: string; repoId: string } & ({ session: AgentSession; conv?: undefined } | { conv: Conversation; session?: undefined });
@@ -279,8 +284,20 @@ function section(label: string, key: Bucket, list: Entry[], body: unknown) {
 			<div class="views" role="group" aria-label="View">
 				<button class=${self.view === 'list' ? 'on' : ''} aria-pressed=${self.view === 'list' ? 'true' : 'false'} @click=${() => self.setView('list')}><ml-icon icon="rows" size="xs"></ml-icon>List</button>
 				<button class=${self.view === 'board' ? 'on' : ''} aria-pressed=${self.view === 'board' ? 'true' : 'false'} @click=${() => self.setView('board')}><ml-icon icon="kanban" size="xs"></ml-icon>Board</button>
+				<button class=${self.view === 'map' ? 'on' : ''} aria-pressed=${self.view === 'map' ? 'true' : 'false'} @click=${() => self.setView('map')}><ml-icon icon="tree-structure" size="xs"></ml-icon>Map</button>
 			</div>
 		`;
+		if (self.view === 'map') {
+			return html`
+				<div class="page wide mapped ${desk ? 'desk' : ''}">
+					<div class="top">
+						${desk ? html`<span></span>` : html`<div class="titles"><h1>Agents</h1><p>Every repository's agents, and who each one is waiting on.</p></div>`}
+						<div class="topacts">${toggle}${!desk && repo ? html`<ml-button variant="outline" size="sm" @ml:click=${() => self.repos.showOverview(false)}><ml-icon slot="icon-start" icon="arrow-left"></ml-icon>Back to ${repo.name}</ml-button>` : ''}</div>
+					</div>
+					<ms-agents-map .nodes=${self.mapped(today)} @ms:open=${(e: CustomEvent<string>) => self.openNode(e.detail)}></ms-agents-map>
+				</div>
+			`;
+		}
 		if (self.view === 'board') {
 			return html`
 				<div class="page wide ${desk ? 'desk' : ''}">
@@ -598,6 +615,11 @@ function section(label: string, key: Bucket, list: Entry[], body: unknown) {
 		.page.wide {
 			max-width: none;
 		}
+		/* The map fills what there is instead of scrolling. */
+		.page.mapped {
+			box-sizing: border-box;
+			height: 100%;
+		}
 		.topacts {
 			display: flex;
 			align-items: center;
@@ -819,16 +841,18 @@ export class AgentsOverviewComponent {
 	@Service(WorkspaceStore) readonly workspace!: WorkspaceStore;
 	@Service(PipelineStore) readonly pipelines!: PipelineStore;
 
-	/** List or board, remembered (localStorage `studio.agents.view`). */
-	view: 'list' | 'board' = (() => {
+	@Service(OrchestratorStore) readonly orchestrators!: OrchestratorStore;
+	/** List, board or map, remembered (localStorage `studio.agents.view`). */
+	view: View = (() => {
 		try {
-			return localStorage.getItem('studio.agents.view') === 'board' ? 'board' : 'list';
+			const kept = localStorage.getItem('studio.agents.view');
+			return kept === 'board' || kept === 'map' ? kept : 'list';
 		} catch {
 			return 'list';
 		}
 	})();
 
-	setView(view: 'list' | 'board'): void {
+	setView(view: View): void {
 		this.view = view;
 		try {
 			localStorage.setItem('studio.agents.view', view);
@@ -850,6 +874,39 @@ export class AgentsOverviewComponent {
 
 	onCreate(): void {
 		void this.agents.init();
+	}
+
+	private _nodes: MapNode[] = [];
+	/** What the map shows: the same list object while nothing in it changed, so a token of a reply moves nothing. */
+	mapped(today: number): MapNode[] {
+		const next = mapNodes({ sessions: this.agents.sessions(), conversations: this.workspace.conversations(), repos: this.repos.app()?.repos ?? [], repoId: this.repoId, today });
+		if (JSON.stringify(next) !== JSON.stringify(this._nodes)) {
+			this._nodes = next;
+		}
+		return this._nodes;
+	}
+
+	/** A node of the map was opened: a task's agents live in its session, a repository's node is its orchestrator. */
+	openNode(id: string): void {
+		if (id === 'orchestrator') {
+			this.repos.showOverview(false);
+			this.orchestrators.open();
+			return;
+		}
+		if (id.startsWith('repo/')) {
+			const repoId = id.slice(5);
+			const chief = this.agents.sessions().find((s) => s.kind === 'orchestrate' && s.repoId === repoId);
+			this.repos.showOverview(false);
+			void (chief ? this.agents.open(chief.id) : this.repos.selectRepo(repoId));
+			return;
+		}
+		const s = this.agents.get(id.split('/')[0]);
+		const conv = s ? null : this.workspace.get(id);
+		if (s) {
+			this.open(s);
+		} else if (conv) {
+			this.openConversation(conv);
+		}
 	}
 
 	open(s: AgentSession): void {

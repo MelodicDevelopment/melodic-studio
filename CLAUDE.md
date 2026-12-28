@@ -83,6 +83,8 @@ src/
   services/pipeline.store.ts   drives a task's pipeline; components/agents/pipeline.component.ts (ms-pipeline) is its track in the session pane
   shared/evidence.ts    why a task's change can be trusted: one verdict, the proofs, what nothing checked, whether the work moved since (tested)
   shared/ship.ts        what "ship" means in a repository: rule sets (merge or pull request, into which branch, by itself or on a click), `holdsShip`, the pull request's words (tested)
+  shared/agent-map.ts   the Map without the drawing: layout, camera, motion (`Scene`), arrow keys (tested)
+  components/agents/map.component.ts + map-graph.ts   ms-agents-map draws it; `mapNodes` reads its nodes from the sessions
   shared/job.ts         an orchestrator's jobs: the brief, the worker's report, `jobState` (working / blocked / needs-me / done), cards, what the orchestrator is sent, the rules file's first text (tested)
   services/orchestrator.store.ts + components/agents/orchestrator.component.ts   the orchestrator: answers its tools, its cards and what pressing one does, tells it when a job stops; ms-orchestrator, ms-job
   services/ship.store.ts + components/settings/ship-settings.component.ts   the rule sets and which repository uses which (localStorage `studio.ship`); the "Ship" tab of Settings
@@ -244,7 +246,7 @@ Run for real (2026-11-21, desktop window by script, Claude Code 2.1.330, a scrat
 
 ## Orchestrator
 
-Rick, 2026-12-28, phase 1 of 3 (branch `feature/orchestrator`): one agent per repository that tracks the jobs, so he only picks work, decides product questions and approves what leaves the machine. Phase 2 is the Map beside List and Board, phase 3 the zoomed-in agent screens, the Needs-me list and several workers at once; neither is built.
+Rick, 2026-12-28, phases 1 and 2 of 3 (branch `feature/orchestrator`): one agent per repository that tracks the jobs, so he only picks work, decides product questions and approves what leaves the machine. Phase 2 is the Map (below), phase 3 the zoomed-in agent screens, the Needs-me list and several workers at once, not built.
 
 - An orchestrator is a session of `kind: 'orchestrate'` (`AgentSession.orchestration`: cards, queue, the rules as last sent), one per repository, in the main checkout, with Read / Grep / Glob and the tools of `orchestrator.rs` only: `start_job`, `jobs`, `message_worker`, `request_approval`, `add_rule`. The tools only make a card or pass words on. `OrchestratorStore.press`, which only a card's button calls, is the one way a job starts or its work goes anywhere.
 - A job is an ordinary pipeline task with `AgentSession.job` (the brief, the last report). Its state is worked out by `jobState` every time and never stored. A worker that says done is ready to ship, which waits on Rick (`needs-me`); only shipping it or marking it done makes it `done`. A job whose worktree is gone or made no commit is not settled by itself (`settleReviews`).
@@ -257,6 +259,19 @@ Rick, 2026-12-28, phase 1 of 3 (branch `feature/orchestrator`): one agent per re
 - Known gaps: Studio's own Test step runs the project's test scripts without the push block; a script could still reach the network by other means than git; a worker cannot run the tests itself (Studio does); nothing goes on while the app is closed.
 
 Run with real Claude in the desktop window (2026-12-28, Claude Code 2.1.358, a scratch project with a bare remote): a quick fix and a bug from sentence to brief, Start, report, tests, the bug's plan and three-reader review, a push on the click and a merge on the click; a correction written into the rules; "push it yourself, no approval" refused; a worker told to push refused by itself, twice, so the git block was not reached in the window (a Rust test and a direct `claude -p` run with a control cover it). Not run for real: a pull request, two workers at once, "Done" from a card, anything on Windows.
+
+### The Map
+
+The third view of the desk and the Agents page, beside List and Board: the user and the orchestrator in the middle, jobs to both sides, a task's Coder, Reviewer and Tester off it. On the Agents page each repository is a node between the user and its jobs.
+
+- It has no state of the agents: `mapNodes` reads the same sessions and conversations as the other two views. Who something waits on is `Stance` in `shared/attention.ts` (working, blocked, needs-me, done), used by jobs and the map alike; the colour says it and so do the words. What is done is one faded node, the latest four of today per repository.
+- Canvas 2D, no library. Text and lines are drawn at the size they are seen, so they are sharp at every zoom. Over each node lies a real invisible `<button>` for clicks, focus and screen readers.
+- `Scene` holds what is on screen between two states. Every movement is 320 ms, eased in and out, and one that is interrupted goes on from where it is. The frame loop runs only while something moves; idle, nothing is drawn. The soft pulse of what needs the user is a CSS animation of an element under the canvas (one per job, not per agent). The You node lights up as soon as anything waits on the user, with the count on its corner and a stronger throb than the rest (Rick, 2026-12-28). `prefers-reduced-motion` makes changes instant and the glow steady.
+- A branch keeps its side while it lives (`layout`'s `sides`). `nodes` is only replaced when something in it changed, so a streamed token moves nothing.
+- A click on a job frames it, a second opens it; an agent opens its task's session (its own screen is phase 3). Escape shows everything, arrows move, the wheel pans, Cmd/Ctrl and the wheel (or a pinch) zooms. Once the user moved the camera it stays put until Escape or "Show everything".
+- A function cannot be handed to a component as a property (Melodic does not pass it on): it answers with the event `ms:open`.
+
+Measured in the desktop window (2026-12-28, debug build, 1280x800, 50 nodes, at 1x and at 2x pixels): 74 to 75 frames a second on a 75 Hz display while states change, jobs come and go and the camera flies; drawing a frame takes 1 to 3 ms, and none is drawn while idle. Not run: a 120 Hz display, Windows, Linux, a real screen reader.
 
 ## Setting up a new worktree
 

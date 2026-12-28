@@ -7,6 +7,7 @@
  * Also here: the orchestrator's cards (what waits for the user's click), the rules file a project
  * starts with, and what an orchestrator is sent. No side effects; `services/orchestrator.store.ts` acts.
  */
+import { STANCE_LABELS, type Stance } from './attention.ts';
 import type { Pipeline, WorkKind } from './pipeline.ts';
 
 /** What a worker is told. Written by the orchestrator, read by the user before it starts. Text only. */
@@ -80,9 +81,9 @@ export interface Orchestration {
 export const JOB_FIXES = 2;
 
 /** Who a job is waiting on. `starting`: Claude Code has not reported back yet. */
-export type JobState = 'starting' | 'working' | 'blocked' | 'needs-me' | 'done';
+export type JobState = Stance | 'starting';
 
-export const JOB_LABELS: Record<JobState, string> = { starting: 'Starting', working: 'Working', blocked: 'Blocked', 'needs-me': 'Needs you', done: 'Done' };
+export const JOB_LABELS: Record<JobState, string> = { starting: 'Starting', ...STANCE_LABELS };
 
 /** What `jobState` needs of a session. */
 export interface JobStanding {

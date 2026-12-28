@@ -744,6 +744,16 @@ describe('the board', () => {
 		expect(agents.selectedId()).toBe('p');
 	});
 
+	test('the map opens the agent of the node that is opened', async () => {
+		await import('./map.component');
+		seed([session({ id: 'p', title: 'Planning task', task: 'Planning task', pipeline: waitingOn('approve', 'plan', 'Approve the plan.') })]);
+		const el = await page();
+		await press(button(el, 'Map'));
+		expect(localStorage.getItem('studio.agents.view')).toBe('map');
+		await click(find(el, '[data-node="p/coder"]'));
+		expect(agents.selectedId()).toBe('p');
+	});
+
 	test('List or Board is remembered for the next time', async () => {
 		seed([session({ review: true })]);
 		const el = await page();

@@ -5,6 +5,19 @@
  */
 export type Bucket = 'needs' | 'working' | 'done';
 
+/**
+ * Who something waits on, the one definition every view uses: nobody (it works), something outside
+ * (`blocked`), the user, or it is done. A job says it itself (`jobState` in shared/job.ts); anything
+ * else is worked out from its state by `bucketOf`. In the lists a blocked one is among "Needs you".
+ */
+export type Stance = 'working' | 'blocked' | 'needs-me' | 'done';
+
+export const STANCE_LABELS: Record<Stance, string> = { working: 'Working', blocked: 'Blocked', 'needs-me': 'Needs you', done: 'Done' };
+
+export function stanceOf(bucket: Bucket, blocked = false): Stance {
+	return bucket === 'needs' ? (blocked ? 'blocked' : 'needs-me') : bucket;
+}
+
 /** A session's state (AgentState in agents.store.ts; a conversation's is mapped to it by `convAgentState`). */
 export type Standing = 'working' | 'failed' | 'review' | 'stopped' | 'finished';
 
